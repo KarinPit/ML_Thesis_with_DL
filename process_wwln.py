@@ -89,6 +89,17 @@ def process_year(year: int):
     # Find all .loc files for this year
     pattern = os.path.join(WWLN_DIR, str(year), f'*{year}', f'A{year}????.loc')
     loc_files = sorted(glob.glob(pattern))
+    # a day file that sits in two folders would be counted twice: keep one copy per day (the larger one)
+    by_day = {}
+    for f in loc_files:
+        name = os.path.basename(f)
+        if name not in by_day or os.path.getsize(f) > os.path.getsize(by_day[name]):
+            by_day[name] = f
+    if len(by_day) < len(loc_files):
+        twice = sorted({os.path.basename(f) for f in loc_files if by_day[os.path.basename(f)] != f})
+        print(f"  NOTE: {len(twice)} day file(s) found in more than one folder — each day is read once "
+              f"(the larger copy): {twice[:5]}{' ...' if len(twice) > 5 else ''}")
+    loc_files = sorted(by_day.values())
 
     if not loc_files:
         print(f"  WARNING: no .loc files found at {pattern}")

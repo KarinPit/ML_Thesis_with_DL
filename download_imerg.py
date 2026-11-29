@@ -49,6 +49,7 @@ from scipy.interpolate import RegularGridInterpolator
 import earthaccess
 import dask
 dask.config.set(scheduler='synchronous')   # merging: no threads (netCDF from several threads can hang)
+warnings.filterwarnings('ignore', message='The specified chunks separate the stored chunks')   # only slower
 
 # ── Domain (match ERA5 grid exactly) ──────────────────────────────────────────
 LAT_MIN, LAT_MAX = 28.0, 43.435   # extended south to include Negev / Eilat (~29.5°N)
@@ -276,6 +277,13 @@ def merge_into_yearly(monthly_paths, path, replace=True):
     _, first = np.unique(both['time'].values, return_index=True)
     both = both.isel(time=np.sort(first))
     both.attrs['missing_hours'] = int(np.isnan(both['precipitation'].values).all(axis=(1, 2)).sum())
+    # regridding: the method of the months just added (check_data.py reads 'regrid'); the history says
+    # which months were added with which method, in case a file ever mixes methods
+    method = str(new.attrs.get('regrid', REGRID))
+    added = sorted(set(pd.DatetimeIndex(new['time'].values).month))
+    hist = str(old.attrs.get('regrid_history', f"before: {old.attrs.get('regrid', 'bilinear (old file)')}")) if old is not None else ''
+    both.attrs['regrid'] = method
+    both.attrs['regrid_history'] = (hist + '; ' if hist else '') + f"{pd.Timestamp.now():%Y-%m-%d} months {added}: {method}"
     tmp = path + '.tmp'
     with dask.config.set(scheduler='synchronous'):       # no threads: can hang on some netCDF/HDF5 builds
         both.to_netcdf(tmp, format='NETCDF4', encoding={'precipitation': {'zlib': True, 'complevel': 1,
