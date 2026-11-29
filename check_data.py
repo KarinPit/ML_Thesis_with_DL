@@ -3,9 +3,9 @@ check_data.py — are there gaps in the real data that are stored as zeros inste
 
 Run on EC2 from the repo folder (read-only, changes nothing):
     python check_data.py            # quick: file headers, line counts, first/last stroke per day
-    python check_data.py --hourly   # also counts WWLLN strokes per hour (slower, ~10–30 min)
+    python check_data.py --hourly   # also counts WWLLN strokes per hour (slower, ~40–120 min for all months)
 
-It checks, for Oct–Dec of every year:
+It checks, for every month of every year (--months 10 11 12: Oct–Dec only, as before):
   1. WWLLN .loc files: missing days, empty or cut-off files, unusually small files, duplicates.
   2. The merged hourly file: hours with IMERG exactly 0 over the whole grid, hours with no WWLLN
      data, and days where WWLLN has no lightning at all in the domain.
@@ -23,13 +23,17 @@ import xarray as xr
 DATA_DIR  = 'data'
 WWLN_DIR  = os.path.join(DATA_DIR, 'WWLN')
 YEARS     = list(range(2013, 2026))
-MONTHS    = [10, 11, 12]
+MONTHS    = list(range(1, 13))             # all months (the model now trains on the whole year)
 BOX       = (30.0, 34.5, 32.0, 36.5)        # Israel box used by ildn_eval.py
 MIN_GLOBAL_STROKES_PER_HOUR = 100           # same rule as process_wwln.py
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--hourly', action='store_true', help='count WWLLN strokes per hour (slower)')
+parser.add_argument('--months', type=int, nargs='+', help='months to check (default: all 12)')
 args = parser.parse_args()
+if args.months:
+    MONTHS = sorted(set(args.months))
+MLAB = 'all months' if MONTHS == list(range(1, 13)) else ', '.join(pd.Timestamp(2000, m, 1).strftime('%b') for m in MONTHS)
 flags = []
 
 def flag(day, source, problem):
@@ -39,7 +43,7 @@ def head(title):
     print(f"\n{'=' * 90}\n  {title}\n{'=' * 90}")
 
 # ── 1. WWLLN .loc files ─────────────────────────────────────────────────────────
-head("1. WWLLN .loc files (Oct–Dec)")
+head(f"1. WWLLN .loc files ({MLAB})")
 TIME_RE = re.compile(rb'(\d{4})/(\d{2})/(\d{2}),\s*(\d{2}):(\d{2}):(\d{2})')
 
 def first_last_count(path):
@@ -57,7 +61,11 @@ def first_last_count(path):
         f.seek(max(0, size - 8192))
         tail = [l for l in f.read().splitlines() if TIME_RE.search(l)]
     last = tail[-1] if tail else None
-    to_t = lambda l: pd.Timestamp(*map(int, TIME_RE.search(l).groups())) if l is not None else pd.NaT
+    def to_t(l):                                  # a garbled time (e.g. a cut-off last line) → NaT
+        try:
+            return pd.Timestamp(*map(int, TIME_RE.search(l).groups()))
+        except Exception:
+            return pd.NaT
     return n, to_t(first), to_t(last)
 
 rows = []
@@ -74,7 +82,8 @@ for y in YEARS:
         d = pd.Timestamp(os.path.basename(f)[1:9])
         if d.month in MONTHS and d not in by_day:
             by_day[d] = f
-    days = pd.date_range(f'{y}-{MONTHS[0]:02d}-01', f'{y}-{MONTHS[-1]:02d}-31', freq='D')
+    days = pd.date_range(f'{y}-01-01', f'{y}-12-31', freq='D')
+    days = days[days.month.isin(MONTHS)]
     for d in days:
         if d not in by_day:
             rows.append({'day': d, 'lines': 0, 'first': pd.NaT, 'last': pd.NaT, 'missing': True})
@@ -150,9 +159,13 @@ src = pd.DataFrame(src).set_index('year')
 print(src.to_string())
 if 'imerg_regrid' in src and src['imerg_regrid'].nunique() > 1:
     print("  WARNING: IMERG regridding differs between years — precipitation is not comparable across years")
+if 'imerg_regrid' in src and (src['imerg_regrid'].dropna() != 'conservative').any():
+    print("  NOTE: a yearly IMERG file keeps the regridding of the months it was first made with (Sep–Dec).\n"
+          "  Months added later with download_imerg.py --months used 'conservative' (the default) unless you gave\n"
+          "  --regrid bilinear, so a year that shows 'bilinear' here now mixes two methods within the year.")
 
 # ── 3. The merged hourly file ───────────────────────────────────────────────────
-head("3. Merged hourly file data/jones_israel_all_years.nc (Oct–Dec)")
+head(f"3. Merged hourly file data/jones_israel_all_years.nc ({MLAB})")
 hp = os.path.join(DATA_DIR, 'jones_israel_all_years.nc')
 ww_box = None
 if os.path.exists(hp):
