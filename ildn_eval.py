@@ -67,7 +67,7 @@ pred_main = xr.open_dataset(PRED_PATH).load()
 A = {k: _load(v) for k, v in pred_main.attrs.items()}
 AGG    = int(A.get('agg_hours', 12))
 FSS_W  = int(A.get('fss_window', 3))
-MONTHS = list(A.get('months', [10, 11, 12]))
+MONTHS = list(A.get('test_months') or A.get('months', [10, 11, 12]))   # the months that were predicted
 parts  = [pred_main]
 if os.path.exists(EXTRA_PATH):
     pred_extra = xr.open_dataset(EXTRA_PATH).load()

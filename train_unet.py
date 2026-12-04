@@ -57,9 +57,12 @@ N_TRAIN_YEARS = None           # None = all training years; N = only the last N 
 
 SEED       = 13                # random seed (other seeds: --seed 14 …)
 
-ACTIVE_MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]   # months used for training and testing.
+ACTIVE_MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]   # months used for TRAINING and VALIDATION.
                                # [10, 11, 12] = the Oct–Dec runs (files named _OND_, as before);
                                # the whole year writes files named _ALL_. Other months: --months 6 7 8
+TEST_MONTHS   = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]   # months of the test years (and EXTRA_PRED_YEARS)
+                               # that are predicted and scored: the whole year, also for a model trained on
+                               # Oct–Dec only, so every model is judged on complete test years.
 
 DATA_DIR   = '/home/ec2-user/ML_Thesis_with_DL/data'
 DATA_PATH  = f'{DATA_DIR}/jones_israel_all_years.nc'            # hourly source file
@@ -91,7 +94,8 @@ if _args.months:
 SEASON     = ('OND' if ACTIVE_MONTHS == [10, 11, 12] else 'ALL' if ACTIVE_MONTHS == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
               else 'M' + ''.join([f'{m:02d}' for m in ACTIVE_MONTHS]))
 SEASON_TAG = '' if SEASON == 'OND' else f'_{SEASON}'          # in checkpoint names (Oct–Dec names unchanged)
-PREP_PATH  = f'{DATA_DIR}/jones_israel_{AGG_HOURS}h_{SEASON}.nc'  # cached aggregated file (one per window and season)
+CACHE_SEASON = 'ALL' if TEST_MONTHS == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] else SEASON   # training + test months
+PREP_PATH  = f'{DATA_DIR}/jones_israel_{AGG_HOURS}h_{CACHE_SEASON}.nc'  # cached aggregated file (one per window length)
 
 # '' for the main run; e.g. '_lags3', '_lags3ctrl', '_train4y', '_seed14', '_lags3_seed14'
 RUN_TAG    = ((f'_lags{N_LAGS}' if N_LAGS > 1 else '') + ('ctrl' if N_LAGS > 1 and LAG_CONTROL else '')
@@ -141,6 +145,9 @@ if LOSS not in ('poisson', 'mse', 'log_mse'):
     sys.exit(f"LOSS must be 'poisson', 'mse' or 'log_mse' (got {LOSS!r})")
 if not (ACTIVE_MONTHS and set(ACTIVE_MONTHS) <= set(range(1, 13))):
     sys.exit(f"ACTIVE_MONTHS must be months 1–12 (got {ACTIVE_MONTHS})")
+if TEST_MONTHS not in (list(ACTIVE_MONTHS), list(range(1, 13))):
+    sys.exit(f"TEST_MONTHS must be the whole year or the same as ACTIVE_MONTHS (got {TEST_MONTHS})")
+CACHE_MONTHS = list(range(1, 13)) if CACHE_SEASON == 'ALL' else list(ACTIVE_MONTHS)   # months in the aggregated file
 if not set(EXTRA_PRED_YEARS) <= set(EXCLUDE_YEARS):
     sys.exit(f"EXTRA_PRED_YEARS must be excluded years (never used for training or validation); "
              f"{sorted(set(EXTRA_PRED_YEARS) - set(EXCLUDE_YEARS))} are not in EXCLUDE_YEARS")
@@ -166,7 +173,7 @@ random.seed(SEED); np.random.seed(SEED); torch.manual_seed(SEED)
 # ── 1. Aggregated dataset (cached; rebuilt automatically when settings or source data change) ──
 CACHE_KEY = {
     'agg_hours': AGG_HOURS,
-    'months':    ACTIVE_MONTHS,
+    'months':    CACHE_MONTHS,
     'domain':    [LAT_MIN, LAT_MAX, LON_MIN, LON_MAX],
     'variables': feature_name + output_name,
     'wcd_min':   WCD_MIN,
@@ -201,7 +208,7 @@ def build_aggregated():
     parts = []
     for yr in np.unique(ds.time.dt.year.values):
         d = ds.sel(time=str(yr))
-        d = d.sel(time=d.time.dt.month.isin(ACTIVE_MONTHS)).load()
+        d = d.sel(time=d.time.dt.month.isin(CACHE_MONTHS)).load()
         if d.sizes['time'] == 0:
             continue
         if 'wcd' in d:
@@ -252,17 +259,20 @@ print(f"Grid {n_lat}×{n_lon}, {ds.sizes['time']} time steps", flush=True)
 # ── 2. Year-based split ────────────────────────────────────────────────────────
 assert not set(EXCLUDE_YEARS) & set(VAL_YEARS + TEST_YEARS), "excluded year also in val/test"
 years     = ds.time.dt.year.values
+months    = ds.time.dt.month.values
 keep      = ~np.isin(years, EXCLUDE_YEARS)
-idx_val   = np.where(keep & np.isin(years, VAL_YEARS))[0]
-idx_test  = np.where(keep & np.isin(years, TEST_YEARS))[0]
-idx_train = np.where(keep & ~np.isin(years, VAL_YEARS + TEST_YEARS))[0]
+in_train_m = np.isin(months, ACTIVE_MONTHS)          # training and validation: ACTIVE_MONTHS
+in_test_m  = np.isin(months, TEST_MONTHS)            # test (and extra) years: TEST_MONTHS (the whole year)
+idx_val   = np.where(keep & np.isin(years, VAL_YEARS) & in_train_m)[0]
+idx_test  = np.where(keep & np.isin(years, TEST_YEARS) & in_test_m)[0]
+idx_train = np.where(keep & ~np.isin(years, VAL_YEARS + TEST_YEARS) & in_train_m)[0]
 if N_TRAIN_YEARS:
     _tr_years = sorted(set(years[idx_train].tolist()))
     if N_TRAIN_YEARS > len(_tr_years):
         sys.exit(f"N_TRAIN_YEARS = {N_TRAIN_YEARS}, but there are only {len(_tr_years)} training years")
     idx_train = idx_train[np.isin(years[idx_train], _tr_years[-N_TRAIN_YEARS:])]   # the most recent N
 
-# N_LAGS > 1: a window is used only if the N_LAGS − 1 windows before it exist (same season, no gap)
+# N_LAGS > 1: a window is used only if the N_LAGS − 1 windows before it exist (no gap)
 _t_all   = ds.time.values
 _t_index = {t: i for i, t in enumerate(_t_all)}
 _step    = np.timedelta64(AGG_HOURS, 'h')
@@ -277,8 +287,10 @@ if N_LAGS > 1:
     print(f"N_LAGS = {N_LAGS}: windows without {N_LAGS - 1} previous windows dropped "
           f"(train {n_drop[0]}, val {n_drop[1]}, test {n_drop[2]})", flush=True)
 print(f"Excluded years: {EXCLUDE_YEARS}", flush=True)
+_ml = lambda ms: 'all months' if list(ms) == list(range(1, 13)) else f"months {list(ms)}"
 print(f"Splits — train: {len(idx_train)} {sorted(set(years[idx_train].tolist()))}, "
-      f"val: {len(idx_val)} {VAL_YEARS}, test: {len(idx_test)} {TEST_YEARS}", flush=True)
+      f"val: {len(idx_val)} {VAL_YEARS} ({_ml(ACTIVE_MONTHS)}), "
+      f"test: {len(idx_test)} {TEST_YEARS} ({_ml(TEST_MONTHS)})", flush=True)
 
 obs_counts_val  = ds['ltg'].isel(time=idx_val)
 obs_counts_test = ds['ltg'].isel(time=idx_test)
@@ -295,10 +307,24 @@ else:
 X_tr, X_va, X_te = (ds_model[feature_name].isel(time=i) for i in (idx_train, idx_val, idx_test))
 y_tr, y_va       = (ds_model[output_name].isel(time=i)  for i in (idx_train, idx_val))
 
-train_X_mean = X_tr.groupby('time.month').mean(dim=['time', 'lat', 'lon'])
-train_X_std  = X_tr.groupby('time.month').std(dim=['time', 'lat', 'lon'])
-train_y_mean = y_tr.groupby('time.month').mean(dim=['time', 'lat', 'lon'])
-train_y_std  = y_tr.groupby('time.month').std(dim=['time', 'lat', 'lon'])
+# Inputs are standardised per calendar month with the mean/std of the TRAINING YEARS. For months the model
+# is not trained on (Oct–Dec model tested on the whole year) these come from the inputs of the training
+# years in those months — inputs only, no lightning, and never from validation or test years.
+_tr_years = sorted(set(years[idx_train].tolist()))
+X_stats = ds_model[feature_name].isel(time=np.where(np.isin(years, _tr_years))[0])
+
+def _every_month(by_month, overall):
+    """per-month statistic for all 12 months; a month without data gets the overall value"""
+    return by_month.reindex(month=np.arange(1, 13)).fillna(overall)
+
+train_X_mean = _every_month(X_stats.groupby('time.month').mean(dim=['time', 'lat', 'lon']),
+                            X_stats.mean(dim=['time', 'lat', 'lon']))
+train_X_std  = _every_month(X_stats.groupby('time.month').std(dim=['time', 'lat', 'lon']),
+                            X_stats.std(dim=['time', 'lat', 'lon']))
+train_y_mean = _every_month(y_tr.groupby('time.month').mean(dim=['time', 'lat', 'lon']),     # lightning: training
+                            y_tr.mean(dim=['time', 'lat', 'lon']))                            # windows only
+train_y_std  = _every_month(y_tr.groupby('time.month').std(dim=['time', 'lat', 'lon']),
+                            y_tr.std(dim=['time', 'lat', 'lon']))
 
 def zscore_X(d):
     return ((d.groupby('time.month') - train_X_mean).groupby('time.month') / train_X_std).fillna(0)
@@ -426,7 +452,7 @@ except (OSError, TypeError):
 run_meta = {'train_years': TRAIN_YEARS, 'val_years': list(VAL_YEARS), 'test_years': list(TEST_YEARS),
             'excluded_years': list(EXCLUDE_YEARS), 'features': list(feature_name), 'loss': LOSS,
             'log_features': list(LOG_FEATURES), 'agg_hours': AGG_HOURS, 'months': list(ACTIVE_MONTHS),
-            'n_lags': N_LAGS, 'lag_control': bool(LAG_CONTROL),
+            'test_months': list(TEST_MONTHS), 'n_lags': N_LAGS, 'lag_control': bool(LAG_CONTROL),
             'hyperparams': {'seed': SEED, 'batch_size': BATCH_SIZE, 'max_epochs': EPOCHS, 'patience': PATIENCE,
                             'lr': LR, 'grad_clip': GRAD_CLIP},
             'model': {'name': type(model).__name__, 'source_md5': _model_md5,
@@ -536,6 +562,7 @@ def save_predictions(path, pred, pred_raw, obs, extra_attrs=None):
         'ckpt_trained_at': str(run_meta.get('trained_at')),
         # full configuration, so the figure scripts can label the run and keep different set-ups apart
         'run_name': RUN_NAME, 'log_features': json.dumps(list(LOG_FEATURES)), 'months': json.dumps(ACTIVE_MONTHS),
+        'test_months': json.dumps(TEST_MONTHS),
         'domain': json.dumps([LAT_MIN, LAT_MAX, LON_MIN, LON_MAX]), 'wcd_min': WCD_MIN,
         'fss_threshold': FSS_THRESHOLD, 'fss_window': FSS_WINDOW,
         'hyperparams': json.dumps(run_meta['hyperparams']), 'model': json.dumps(run_meta['model']),
@@ -552,7 +579,7 @@ missing_extra = sorted(set(EXTRA_PRED_YEARS) - set(extra_years))
 if missing_extra:
     print(f"EXTRA_PRED_YEARS {missing_extra}: no complete {AGG_HOURS}-h windows in the data — skipped", flush=True)
 if extra_years:
-    idx_extra   = np.where(np.isin(years, extra_years))[0]
+    idx_extra   = np.where(np.isin(years, extra_years) & in_test_m)[0]
     if N_LAGS > 1:
         idx_extra = idx_extra[_has_hist[idx_extra]]
     obs_extra   = ds['ltg'].isel(time=idx_extra)

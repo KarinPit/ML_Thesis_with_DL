@@ -198,10 +198,19 @@ n_lat, n_lon = (ds.sizes['lat'] // 4) * 4, (ds.sizes['lon'] // 4) * 4
 ds = ds.isel(lat=slice(0, n_lat), lon=slice(0, n_lon))
 years = ds.time.dt.year.values
 keep = ~np.isin(years, EXCLUDE_YEARS)
-idx_val   = np.where(keep & np.isin(years, cfg['VAL_YEARS']))[0]
-idx_test  = np.where(keep & np.isin(years, cfg['TEST_YEARS']))[0]
-idx_train = np.where(keep & ~np.isin(years, cfg['VAL_YEARS'] + cfg['TEST_YEARS']))[0]
+# same split as train_unet.py: training and validation on ACTIVE_MONTHS, test on TEST_MONTHS (whole year)
+TRAIN_M = list(cfg['ACTIVE_MONTHS'])
+TEST_M  = list(cfg.get('TEST_MONTHS') or TRAIN_M)
+CACHE_M = sorted(set(TRAIN_M) | set(TEST_M))
+in_tr_m, in_te_m = np.isin(ds.time.dt.month.values, TRAIN_M), np.isin(ds.time.dt.month.values, TEST_M)
+idx_val   = np.where(keep & np.isin(years, cfg['VAL_YEARS']) & in_tr_m)[0]
+idx_test  = np.where(keep & np.isin(years, cfg['TEST_YEARS']) & in_te_m)[0]
+idx_train = np.where(keep & ~np.isin(years, cfg['VAL_YEARS'] + cfg['TEST_YEARS']) & in_tr_m)[0]
 TRAIN_YEARS = sorted(set(years[idx_train].tolist()))
+idx_tryears = np.where(np.isin(years, TRAIN_YEARS))[0]      # every month of the training years (input statistics,
+                                                            # baselines), as in train_unet.py and thesis_figures.py
+if TEST_M != TRAIN_M:
+    print(f"  training/validation months {TRAIN_M}, test months {TEST_M}")
 ltg = np.nan_to_num(ds[TARGET].values.astype('float64'))
 times = pd.DatetimeIndex(ds.time.values)
 
@@ -232,7 +241,7 @@ report('PASS' if step == pd.Timedelta(hours=cfg['AGG_HOURS']) else 'FAIL',
 report('PASS' if times.is_monotonic_increasing and not times.duplicated().any() else 'FAIL',
        f"time sorted and unique ({times.duplicated().sum()} duplicates)")
 months_found = sorted(set(times.month))
-report('PASS' if set(months_found) <= set(cfg['ACTIVE_MONTHS']) else 'FAIL', f"months in cache: {months_found}")
+report('PASS' if set(months_found) <= set(CACHE_M) else 'FAIL', f"months in cache: {months_found}")
 for c in ('lat', 'lon'):
     d = np.diff(ds[c].values)
     report('PASS' if np.allclose(d, d[0], atol=1e-4) else 'FAIL', f"{c} spacing regular ({d.min():.4f}…{d.max():.4f})")
@@ -259,7 +268,7 @@ if 'lsm' in ds:
     report('PASS' if lsm_var < 1e-4 else 'WARN', f"land-sea mask constant in time (max std {lsm_var:.2e})")
 
 section(f"A3. Completeness per year ({cfg['AGG_HOURS']}-hour windows; zero-everywhere fields = missing data)")
-expected_per_year = sum(pd.Period(f'2001-{m:02d}').days_in_month for m in cfg['ACTIVE_MONTHS']) * 24 // cfg['AGG_HOURS']
+expected_per_year = sum(pd.Period(f'2001-{m:02d}').days_in_month for m in CACHE_M) * 24 // cfg['AGG_HOURS']
 rows = []
 for y in sorted(set(years)):
     sel = years == y
@@ -342,7 +351,7 @@ else:
     LAGS = [-24, -12, -6, -3, -2, -1, 0, 1, 2, 3, 6, 12, 24]
     lag_res = {}
     for y in check_years:
-        hy = hr.sel(time=(hr.time.dt.year == y) & hr.time.dt.month.isin(cfg['ACTIVE_MONTHS']))
+        hy = hr.sel(time=(hr.time.dt.year == y) & hr.time.dt.month.isin(CACHE_M))
         L = np.log1p(np.nan_to_num(hy[TARGET].values.astype('float32')))
         for v in align_vars:
             A = np.nan_to_num(hy[v].values.astype('float32'))
@@ -489,7 +498,8 @@ info("Reminder: choose inputs, loss and settings using training/validation years
 section("C. Skill vs baselines on the test years")
 obs_test, obs_val = ltg[idx_test], ltg[idx_val]
 mon = times.month.values
-clim = {m: ltg[idx_train][mon[idx_train] == m].mean(0) for m in set(mon)}
+clim = {m: ltg[idx_tryears][mon[idx_tryears] == m].mean(0) if (mon[idx_tryears] == m).any() else ltg[idx_tryears].mean(0)
+        for m in set(mon)}
 clim_val = np.stack([clim[m] for m in mon[idx_val]])
 clim_test = np.stack([clim[m] for m in mon[idx_test]])
 
@@ -508,7 +518,7 @@ rows = {'climatology (raw)': metrics(obs_test, clim_test),
         'climatology (calibrated)': metrics(obs_test, calibrate(clim_val, obs_val, clim_test))}
 if 'cape' in ds and 'precipitation' in ds:
     cp = np.nan_to_num(ds['cape'].values) * np.nan_to_num(ds['precipitation'].values)
-    c = ltg[idx_train].sum() / max(cp[idx_train].sum(), 1e-12)
+    c = ltg[idx_tryears].sum() / max(cp[idx_tryears].sum(), 1e-12)
     rows['R14 c·CAPE·P (raw)'] = metrics(obs_test, c * cp[idx_test])
     rows['R14 c·CAPE·P (calibrated)'] = metrics(obs_test, calibrate(c * cp[idx_val], obs_val, c * cp[idx_test]))
 rows[f"persistence: previous {cfg['AGG_HOURS']} h"] = metrics(obs_test[ok_p], np.nan_to_num(pers_test[ok_p]))
@@ -573,12 +583,13 @@ else:
         if v in dsm:
             dsm[v] = np.log1p(dsm[v].clip(min=0))
     dsm[TARGET] = np.log1p(dsm[TARGET].clip(min=0)) if LOG_TARGET else dsm[TARGET].clip(min=0).fillna(0)
-    Xtr_ds = dsm[FEATURES].isel(time=idx_train)
-    xm = Xtr_ds.groupby('time.month').mean(dim=['time', 'lat', 'lon'])
-    xs = Xtr_ds.groupby('time.month').std(dim=['time', 'lat', 'lon'])
+    Xtr_ds = dsm[FEATURES].isel(time=idx_tryears)          # inputs of the training years, every month
+    every = lambda by_m, overall: by_m.reindex(month=np.arange(1, 13)).fillna(overall)
+    xm = every(Xtr_ds.groupby('time.month').mean(dim=['time', 'lat', 'lon']), Xtr_ds.mean(dim=['time', 'lat', 'lon']))
+    xs = every(Xtr_ds.groupby('time.month').std(dim=['time', 'lat', 'lon']), Xtr_ds.std(dim=['time', 'lat', 'lon']))
     ytr_ds = dsm[[TARGET]].isel(time=idx_train)
-    ym = ytr_ds.groupby('time.month').mean(dim=['time', 'lat', 'lon'])
-    ysd = ytr_ds.groupby('time.month').std(dim=['time', 'lat', 'lon'])
+    ym = every(ytr_ds.groupby('time.month').mean(dim=['time', 'lat', 'lon']), ytr_ds.mean(dim=['time', 'lat', 'lon']))
+    ysd = every(ytr_ds.groupby('time.month').std(dim=['time', 'lat', 'lon']), ytr_ds.std(dim=['time', 'lat', 'lon']))
 
     def to_tensor(d):
         arr = np.nan_to_num(np.moveaxis(np.array(d.to_array()), 0, -1), nan=0.0)

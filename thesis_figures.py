@@ -437,7 +437,9 @@ class Data:
             self.A = {k: _load(v) for k, v in p.attrs.items()}
             self.agg = int(self.A.get('agg_hours', 12))
             global MONTHS
-            MONTHS = list(self.A.get('months', [10, 11, 12]))
+            # MONTHS = the months that are scored (test months; older files: the training months)
+            MONTHS = list(self.A.get('test_months') or self.A.get('months', [10, 11, 12]))
+            self.train_months = list(self.A.get('months', [10, 11, 12]))
             if self.eval_months:                     # score on some months only (e.g. Oct–Dec of a whole-year model)
                 em = [m for m in MONTHS if m in self.eval_months]
                 if not em:
@@ -1548,9 +1550,9 @@ def T2_model(D):
         ['Random seed', str(hp.get('seed', '?'))],
         ['Calibration', str(A.get('calibration', '?')).replace('[', '').replace(']', '')],
         ['Training / validation / test years', f"{yrs(A.get('train_years'))} / {yrs(A.get('val_years'))} / {yrs(A.get('test_years'))}"],
-        ['Months', ('all (Jan–Dec)' if sorted(A.get('months') or []) == list(range(1, 13))
-                    else months_label(A.get('months') or [10, 11, 12]))
-                   + (f"; scored on {months_label(MONTHS)} only" if D.eval_months else '')],
+        ['Months', f"training and validation: {months_label(A.get('months') or [10, 11, 12])}; "
+                   f"test: {months_label(A.get('test_months') or A.get('months') or [10, 11, 12])}"
+                   + (f" (scored on {months_label(MONTHS)} only)" if D.eval_months else '')],
     ]
     write_table('T2_model_training', pd.DataFrame(rows, columns=['Setting', 'Value']),
                 'Model and training settings.', col_format=r'lp{0.62\textwidth}')
@@ -1628,6 +1630,48 @@ def T5_ildn(D):
 # ═════════════════════════════════════════════════════════════════════════════════════════════
 # Appendix
 # ═════════════════════════════════════════════════════════════════════════════════════════════
+def A8_fss_by_month(D):
+    """FSS of the calibrated U-Net per month of each test year, at 1 × 1, 3 × 3 and 5 × 5 cells."""
+    c = D.core()
+    t = pd.DatetimeIndex(c['times'])
+    scales = [1, 3, 5]
+    shades = {1: '#F6B98E', 3: '#E07B39', 5: '#A0420F'}               # light → dark: small → large window
+    series = {s: fss_series(c['obs'], c['M']['U-Net'], w=s) for s in scales}
+    train = D.train_months
+    mlab = [pd.Timestamp(2000, m, 1).strftime('%b') for m in range(1, 13)]
+    width = 0.27
+    for y in c['te_years']:
+        fig, ax = plt.subplots(figsize=(W2, 2.9))
+        if sorted(train) != list(range(1, 13)):                          # mark the months the model trained on
+            for m in train:
+                ax.axvspan(m - 1.5, m - 0.5, color='0.93', lw=0, zorder=0)
+        for k, s in enumerate(scales):
+            mu, lo, hi = np.full(12, np.nan), np.full(12, np.nan), np.full(12, np.nan)
+            for m in range(1, 13):
+                sel = (t.year == y) & (t.month == m)
+                if sel.any():
+                    mu[m - 1], lo[m - 1], hi[m - 1] = mean_ci(series[s][sel], c['blocks'][sel])
+            ok = np.isfinite(mu)
+            x = np.arange(12) + (k - 1) * width
+            err = np.nan_to_num(np.array([mu - lo, hi - mu])[:, ok], nan=0.0)
+            ax.bar(x[ok], mu[ok], width * 0.95, color=shades[s], zorder=2, yerr=err,
+                   error_kw={'lw': 0.6, 'capsize': 1.2, 'zorder': 3},
+                   label=f'{s} × {s} cells ({s * 0.25:g}°)')
+            NUMBERS.setdefault('A8', {}).setdefault(str(y), {})[f'{s}x{s}'] = {
+                mlab[i]: (round(float(mu[i]), 3) if ok[i] else None) for i in range(12)}
+        ax.set_xticks(range(12)); ax.set_xticklabels(mlab)
+        ax.set_xlim(-0.6, 11.6); ax.set_ylim(0, 1)
+        ax.set_ylabel('FSS (≥ 1 stroke per 12 h)')
+        ax.set_title(f"U-Net FSS by month, {y}  (trained on {months_label(train)})", fontsize=9)
+        ax.legend(ncol=3, loc='upper center', bbox_to_anchor=(0.5, -0.12))
+        save(fig, f'A8_fss_by_month_{y}',
+             f"Fractions Skill Score of the calibrated U-Net for ≥ 1 stroke per {D.agg} h, by month of the test year "
+             f"{y}, for neighbourhoods of 1 × 1, 3 × 3 and 5 × 5 cells (0.25°, 0.75°, 1.25°). Mean of the per-window "
+             f"FSS; error bars: 95 % block-bootstrap intervals ({BLOCK_DAYS}-day blocks)."
+             + ('' if sorted(train) == list(range(1, 13)) else
+                f" Grey: the months the model was trained on ({months_label(train)})."))
+
+
 def A1_monthly(D):
     c = D.core()
     groups = period_groups(c['months'])                   # months, or DJF/MAM/JJA/SON for the whole year
@@ -1918,7 +1962,7 @@ ITEMS = {
     'F11': F11_importance, 'F12': F12_ildn, 'F13': F13_storm_history,
     'T1': T1_data, 'T2': T2_model, 'T3': T3_scores, 'T4': T4_bias, 'T5': T5_ildn,
     'A1': A1_monthly, 'A2': A2_correlations, 'A3': A3_all_pixels, 'A4': A4_training, 'A5': A5_robustness,
-    'A6': A6_more_cases, 'A7': A7_ildn_time,
+    'A6': A6_more_cases, 'A7': A7_ildn_time, 'A8': A8_fss_by_month,
     'O2': O2_learning_curve, 'O3': O3_receptive_field, 'O4': O4_day_night,
 }
 MONTHS = [10, 11, 12]

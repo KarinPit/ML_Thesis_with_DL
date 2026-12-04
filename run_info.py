@@ -99,6 +99,7 @@ def run_config(attrs, pred_var='pred_count'):
         'test_years':     srt('test_years'),
         'excluded_years': srt('excluded_years'),
         'months':         srt('months'),
+        'test_months':    srt('test_months'),
         'domain':         a.get('domain'),
         'wcd_min':        a.get('wcd_min'),
         'hyperparams':    a.get('hyperparams') if isinstance(a.get('hyperparams'), dict) else None,
