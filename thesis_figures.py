@@ -250,6 +250,8 @@ class Missing(Exception):
 
 
 CAPTIONS, NUMBERS, MADE = {}, {}, []
+VAL_MODE = False          # --val: graphs on the validation years (development); the test year stays unseen
+VAL_ITEMS = ['F4', 'F5', 'F6', 'F7', 'F9', 'F10', 'A1', 'A3', 'A8', 'T3', 'T4']   # default set for --val
 
 
 def out(name):
@@ -258,6 +260,9 @@ def out(name):
 
 
 def save(fig, name, caption=None):
+    if VAL_MODE and caption:
+        caption = ("[VALIDATION years — development only] " + caption.replace('test years', 'validation years')
+                   .replace('test year', 'validation year'))
     fig.savefig(out(name + '.pdf'), bbox_inches='tight')
     fig.savefig(out(name + '.png'), bbox_inches='tight', dpi=200)
     plt.close(fig)
@@ -295,6 +300,9 @@ def tex(v):
 
 
 def write_table(name, df, caption, latex_cols=None, col_format=None):
+    if VAL_MODE and caption:
+        caption = ("[VALIDATION years — development only] " + caption.replace('test years', 'validation years')
+                   .replace('test year', 'validation year'))
     """df → tables/<name>.csv and a LaTeX table tables/<name>.tex (\\input{} it in the thesis)."""
     tdir = out('tables'); os.makedirs(tdir, exist_ok=True)
     df.to_csv(os.path.join(tdir, name + '.csv'), index=False)
@@ -413,6 +421,8 @@ class Data:
                                    .replace(tag + '_best', '_best'))
         self.pred_path = args.pred if args.pred and os.path.isabs(args.pred) else (
             os.path.join(self.data_dir, args.pred) if args.pred else rel(self.cfg.get('OUT_PATH')))
+        if getattr(args, 'val', False) and self.pred_path:        # the validation-year predictions of that run
+            self.pred_path = re.sub(r'_predictions\.nc$', '_predictions_val.nc', self.pred_path)
         self.prep_path = rel(self.cfg.get('PREP_PATH'))
         self.hourly_path = rel(self.cfg.get('DATA_PATH'))
         self.ckpt_path = rel(self.cfg.get('CKPT_PATH'))
@@ -1666,7 +1676,8 @@ def A8_fss_by_month(D):
         ax.set_xticks(range(12)); ax.set_xticklabels(mlab)
         ax.set_xlim(-0.6, 11.6); ax.set_ylim(0, 1)
         ax.set_ylabel('FSS (≥ 1 stroke per 12 h)')
-        ax.set_title(f"U-Net FSS by month, {y}  (trained on {months_label(train)})", fontsize=9)
+        ax.set_title(f"U-Net FSS by month, {'validation year ' if VAL_MODE else ''}{y}  "
+                     f"(trained on {months_label(train)})", fontsize=9)
         ax.legend(ncol=3, loc='upper center', bbox_to_anchor=(0.5, -0.12))
         save(fig, f'A8_fss_by_month_{y}',
              f"Fractions Skill Score of the calibrated U-Net for ≥ 1 stroke per {D.agg} h, by month of the test year "
@@ -1985,6 +1996,9 @@ def main():
     ap.add_argument('--hourly-corr', action='store_true', help='A2: also correlate the other hourly variables (slow)')
     ap.add_argument('--months', type=int, nargs='+',
                     help='which run: its months, like train_unet.py --months (default: ACTIVE_MONTHS in train_unet.py)')
+    ap.add_argument('--val', action='store_true',
+                    help='graphs on the VALIDATION years (2021, 2022) instead of the test year, for developing the '
+                         'model; output folder ends in _val. Default items: ' + ' '.join(VAL_ITEMS))
     ap.add_argument('--eval-months', type=int, nargs='+',
                     help='score on these months only, e.g. 10 11 12 (whole-year model on Oct–Dec)')
     ap.add_argument('--out', help=f'output folder (default {OUT_DIR}, + _<season> other than Oct–Dec, '
@@ -1995,12 +2009,17 @@ def main():
             print(f"  {k:4s} {f.__name__}")
         return
     D = Data(args)
+    global VAL_MODE
+    VAL_MODE = bool(args.val)
     if args.out:
         OUT_DIR = args.out
-    elif D.season != 'OND' or D.eval_months:
+    elif D.season != 'OND' or D.eval_months or VAL_MODE:
         OUT_DIR = OUT_DIR + ('' if D.season == 'OND' else f'_{D.season}') + (
-            f'_eval{season_name(D.eval_months)}' if D.eval_months else '')
-    todo = [k.upper() for k in args.only] if args.only else list(ITEMS)
+            f'_eval{season_name(D.eval_months)}' if D.eval_months else '') + ('_val' if VAL_MODE else '')
+    if VAL_MODE and not os.path.exists(D.pred_path or ''):
+        sys.exit(f"{D.pred_path} not found — run train_unet.py once more (with the same options): it now also "
+                 f"saves the validation-year predictions. No retraining needed.")
+    todo = [k.upper() for k in args.only] if args.only else (VAL_ITEMS if VAL_MODE else list(ITEMS))
     unknown = [k for k in todo if k not in ITEMS]
     if unknown:
         sys.exit(f"unknown items {unknown}; use --list")

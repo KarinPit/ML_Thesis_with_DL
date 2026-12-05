@@ -116,6 +116,7 @@ RUN_NAME   = f'{AGG_HOURS}h_{LOSS}' + ('_jonesnorm' if LOSS == 'mse' and MSE_UNN
 CKPT_PATH  = f'{DATA_DIR}/unet_{AGG_HOURS}h_{LOSS}{SEASON_TAG}{RUN_TAG}_best.pt'   # same model for both MSE un-normalisations
 OUT_PATH   = f'{DATA_DIR}/unet_{RUN_NAME}_{SEASON}_predictions.nc'
 EXTRA_PATH = f'{DATA_DIR}/unet_{RUN_NAME}_{SEASON}_predictions_extra.nc'  # predictions for EXTRA_PRED_YEARS
+VAL_PRED_PATH = f'{DATA_DIR}/unet_{RUN_NAME}_{SEASON}_predictions_val.nc'  # the validation years (graphs while developing)
 
 LAT_MIN, LAT_MAX = 30.0, 43.0
 LON_MIN, LON_MAX = 10.0, 39.0
@@ -658,6 +659,9 @@ def block_ci(vals, times, days=7, n=1000):
     return tuple(np.percentile(sums[pick].sum(1) / cnt[pick].sum(1), [2.5, 97.5]))
 
 pred_val = np.interp(pred_val_raw, qp, qo).reshape(pred_val_raw.shape) if CALIBRATE else pred_val_raw
+save_predictions(VAL_PRED_PATH, pred_val, pred_val_raw, obs_counts_val,
+                 {'role': 'validation', 'scored_years': json.dumps(VAL_YEARS),
+                  'note': 'validation years: used for early stopping and calibration (graphs: thesis_figures.py --val)'})
 obs_val_np = np.nan_to_num(obs_counts_val.values.astype('float32'))
 vt = pd.DatetimeIndex(obs_counts_val.time.values)
 fv = {w: fss_windows(obs_val_np, pred_val, w) for w in (1, 3, 5)}
@@ -675,6 +679,12 @@ if len(set(vt.month)) > 4:
     seasons = [('DJF', (12, 1, 2)), ('MAM', (3, 4, 5)), ('JJA', (6, 7, 8)), ('SON', (9, 10, 11))]
     print("  3×3 by season:  " + '   '.join(f"{n} {np.nanmean(fv[3][np.isin(vt.month, ms)]):.3f}"
                                            for n, ms in seasons if np.isin(vt.month, ms).any()))
+    # frequency bias: lightning cells (≥ threshold) predicted ÷ observed. 1 = the right number of events;
+    # > 1 too many (false alarms), < 1 too few (misses). FSS drops when this is far from 1.
+    _ob, _pr = obs_val_np >= FSS_THRESHOLD, pred_val >= FSS_THRESHOLD
+    print("  lightning cells predicted ÷ observed (1 = right number):  " + '   '.join(
+        f"{n} {_pr[np.isin(vt.month, ms)].sum() / max(_ob[np.isin(vt.month, ms)].sum(), 1):.2f}"
+        for n, ms in seasons if np.isin(vt.month, ms).any()))
 print(f"{'='*66}", flush=True)
 
 # one line per run in data/validation_log.csv, so experiments can be compared later
