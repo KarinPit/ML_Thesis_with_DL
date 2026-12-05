@@ -1,29 +1,45 @@
 """
-input_correlations.py — which variables go together with lightning? (Spearman rank correlation)
+input_correlations.py — which variables go together with lightning, and which ones know something the
+U-Net misses? (Spearman rank correlations)
 
-For every variable in the hourly data file (jones_israel_all_years.nc), on the same 12-hour windows the
-model uses, it measures how strongly the variable and the WWLLN stroke count rise and fall together,
-cell by cell and window by window. Only the TRAINING years are read (the validation and test years are
-never opened), so picking new inputs from this figure does not peek at the years we score on.
+1) python input_correlations.py
+   For every variable in the hourly data file (jones_israel_all_years.nc), on the same 12-hour windows the
+   model uses, it measures how strongly the variable and the WWLLN stroke count rise and fall together,
+   cell by cell and window by window. Only the TRAINING years are read (validation and test years are
+   never opened).
 
-Spearman ρ works on ranks, so it catches any one-way relation (more CAPE → more strokes), straight or
-curved. ρ = +1: always more lightning when the variable is higher; −1: always less; 0: no one-way
-relation. It looks at ONE variable at a time: two variables that carry the same information (K index
-and Total Totals) both get a high ρ, and a variable that only helps together with others (wind shear)
-can get a low one. So it is a screen for candidates, not the model's own ranking of its inputs.
+   Spearman ρ works on ranks, so it catches any one-way relation (more CAPE → more strokes), straight or
+   curved. ρ = +1: always more lightning when the variable is higher; −1: always less; 0: no one-way
+   relation. It looks at ONE variable at a time: two variables that carry the same information (K index
+   and Total Totals) both get a high ρ, and a variable that only helps together with others can get a
+   low one. So it is a screen for candidates, not the model's own ranking of its inputs.
 
-Two seasons:
+2) python input_correlations.py --errors
+   Does a variable know something the U-Net does not? It compares cell-windows to which the U-Net gave
+   the SAME forecast (the validation windows are put in 100 groups by the U-Net's expected strokes) and
+   asks whether the variable tells which of them really got lightning (≥ 1 stroke). In numbers: the rank
+   correlation between the variable and lightning after the U-Net forecast is taken out (a partial rank
+   correlation). 0 = nothing new: whatever the variable says, the forecast already says it. > 0 = at the
+   same forecast, lightning is more frequent where the variable is higher, so the model misses (or does
+   not use) that information; < 0 = the same with lower values. It uses the validation years 2021–2022
+   (they are for decisions like this) and their saved predictions (…_predictions_val.nc from
+   train_unet.py). The test year is never opened. The model's own inputs are shown too: what they
+   still explain is what the model leaves unused, the level a new variable has to beat.
+
+Two seasons in both:
   Sep–Dec  every variable was downloaded for these months, so all variables are compared on the
            same windows.
   Mar–May  our weakest season. January–August was downloaded with --model-vars-only, so only the
            model's current inputs have data there; the other variables show "no data".
-Error bars: the lowest and the highest ρ of the single training years (how stable the relation is).
+Error bars: the lowest and highest value of the single years (how stable the relation is).
 
 Usage (it prints its progress; reading the hourly file takes a few minutes):
     python input_correlations.py
-    python input_correlations.py --replot        # redraw the figure from the saved table (seconds)
+    python input_correlations.py --errors
+    python input_correlations.py [--errors] --replot   # redraw the figure from the saved table (seconds)
 
-Output: figures/inputs/spearman_{AGG_HOURS}h.png (+ .pdf) and data/spearman_inputs_{AGG_HOURS}h.csv
+Output: figures/inputs/spearman_{AGG_HOURS}h.png / spearman_errors_{AGG_HOURS}h.png (+ .pdf)
+        data/spearman_inputs_{AGG_HOURS}h.csv / data/spearman_errors_{AGG_HOURS}h.csv
 """
 import argparse
 import os
@@ -33,7 +49,7 @@ import warnings
 import numpy as np
 import pandas as pd
 import xarray as xr
-from scipy.stats import spearmanr
+from scipy.stats import spearmanr, rankdata
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
@@ -41,8 +57,10 @@ import matplotlib.pyplot as plt
 from run_info import read_train_config, TRAIN_SCRIPT, HERE
 
 SEASONS = {'Sep–Dec': [9, 10, 11, 12], 'Mar–May': [3, 4, 5]}
+KEYS    = {'Sep–Dec': 'sepdec', 'Mar–May': 'marmay'}
 COLORS  = {'Sep–Dec': '#0072B2', 'Mar–May': '#D55E00'}      # colour-blind safe pair
 REF     = 'cape_x_p'                                          # CAPE × P, shown for reference
+N_GROUPS = 100                                                # --errors: groups of equal U-Net forecast
 NICE = {
     'cape': 'CAPE', 'precipitation': 'Precipitation (IMERG)', 'lsm': 'Land–sea mask',
     'k_index': 'K index', 'total_totals_index': 'Total Totals index',
@@ -67,10 +85,10 @@ def _dur(sec):
     return f'{sec // 60} min {sec % 60:02d} s' if sec >= 60 else f'{sec} s'
 
 
-def _block(n_idx):
-    """Index array of a contiguous block → slice (fast reading from the netCDF file)."""
-    assert len(n_idx) and np.all(np.diff(n_idx) == 1), 'expected one contiguous block'
-    return slice(int(n_idx[0]), int(n_idx[-1]) + 1)
+def _block(idx):
+    """Index array of one contiguous block → slice (fast reading from the netCDF file)."""
+    assert len(idx) and np.all(np.diff(idx) == 1), 'expected one contiguous block'
+    return slice(int(idx[0]), int(idx[-1]) + 1)
 
 
 def complete_windows(times, agg):
@@ -84,34 +102,102 @@ def complete_windows(times, agg):
     return first[:, None] + np.arange(agg)
 
 
-def spearman(a, b):
+def open_hourly(cfg):
+    data_dir = cfg.get('DATA_DIR') or os.path.join(HERE, 'data')
+    src = os.path.join(data_dir, os.path.basename(cfg['DATA_PATH']))
+    ds = xr.open_dataset(src)
+    lat_i = np.where((ds.lat >= cfg['LAT_MIN']) & (ds.lat <= cfg['LAT_MAX']))[0]
+    lon_i = np.where((ds.lon >= cfg['LON_MIN']) & (ds.lon <= cfg['LON_MAX']))[0]
+    ds = ds.isel(lat=_block(lat_i), lon=_block(lon_i))
+    variables = [v for v in ds.data_vars if v != 'ltg' and {'lat', 'lon'} <= set(ds[v].dims)]
+    return ds, src, variables
+
+
+def window_means(sub, variables, rows, iy, ix, wcd_min, label):
+    """12-h means of every variable at the sampled cell-windows (rows = hour indices, points × agg)."""
+    vals = {}
+    for k, v in enumerate(variables, start=1):
+        print(f"\r  {label} — variable {k}/{len(variables)} {v:<34}", end='', flush=True)
+        da = sub[v]
+        if 'time' not in da.dims:                        # a field without time (e.g. a static land–sea mask)
+            vals[v] = da.values.astype('float32')[iy[:, 0], ix[:, 0]]
+            continue
+        a = da.values.astype('float32')
+        if v == 'wcd':                                   # same treatment as train_unet.py
+            a = np.nan_to_num(a, nan=0.0).clip(min=wcd_min)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', RuntimeWarning)       # all-NaN windows → NaN (no data)
+            vals[v] = np.nanmean(a[rows, iy, ix], axis=1)
+    if 'cape' in vals and 'precipitation' in vals:
+        vals[REF] = np.clip(vals['cape'], 0, None) * np.clip(vals['precipitation'], 0, None)
+    return vals
+
+
+# ── the two measures ──────────────────────────────────────────────────────────────────────────
+def rank_corr(a, b, *_):
+    """Spearman ρ between a variable and the stroke count."""
     ok = np.isfinite(a) & np.isfinite(b)
     if ok.sum() < 1000 or np.nanstd(a[ok]) == 0:
         return np.nan, ok.mean()
     return float(spearmanr(a[ok], b[ok])[0]), ok.mean()
 
 
+def partial_rank_corr(a, event, rate):
+    """Rank correlation of a variable with lightning (≥ 1 stroke) among cell-windows with the same U-Net
+    forecast: windows are put in N_GROUPS equal-size groups by the U-Net's expected strokes, and the group
+    means of the variable's rank and of the lightning frequency are subtracted before correlating.
+    What is left of lightning is the model's mistake (lightning minus the frequency at that forecast)."""
+    ok = np.isfinite(a) & np.isfinite(event) & np.isfinite(rate)
+    if ok.sum() < 1000 or np.nanstd(a[ok]) == 0:
+        return np.nan, ok.mean()
+    a, e, r = a[ok], event[ok].astype('float64'), rate[ok]
+    g = np.minimum((rankdata(r, method='ordinal') - 1) * N_GROUPS // len(r), N_GROUPS - 1).astype(int)
+    n = np.bincount(g, minlength=N_GROUPS)
+    demean = lambda x: x - (np.bincount(g, x, minlength=N_GROUPS) / np.maximum(n, 1))[g]
+    ra, re = demean(rankdata(a)), demean(e)
+    den = np.sqrt((ra ** 2).sum() * (re ** 2).sum())
+    return (float((ra * re).sum() / den) if den > 0 else np.nan), ok.mean()
+
+
+def summarise(samples, variables, inputs, measure, target, extra):
+    """One row per variable: pooled value per season, the single years' lowest and highest value."""
+    rows = []
+    for v in variables + [REF]:
+        r = {'variable': v, 'name': NICE.get(v, v), 'model_input': v in inputs, 'reference': v == REF}
+        for sname, per_year in samples.items():
+            key = KEYS[sname]
+            ys = [d for _, d in per_year if v in d]
+            if not ys:
+                r.update({f'rho_{key}': np.nan, f'lo_{key}': np.nan, f'hi_{key}': np.nan, f'frac_{key}': 0.0})
+                continue
+            cat = lambda name: np.concatenate([d[name] for d in ys])
+            val, frac = measure(cat(v), cat(target), *([cat(extra)] if extra else []))
+            per = [measure(d[v], d[target], *([d[extra]] if extra else []))[0] for d in ys]
+            per = [p for p in per if np.isfinite(p)]
+            r.update({f'rho_{key}': val, f'frac_{key}': frac,
+                      f'lo_{key}': min(per) if len(per) > 1 else np.nan,
+                      f'hi_{key}': max(per) if len(per) > 1 else np.nan})
+        rows.append(r)
+    return pd.DataFrame(rows)
+
+
+# ── 1) training years: correlation with lightning ─────────────────────────────────────────────
 def compute(cfg, args):
-    data_dir = cfg.get('DATA_DIR') or os.path.join(HERE, 'data')
-    src = os.path.join(data_dir, os.path.basename(cfg['DATA_PATH']))
     agg = int(cfg.get('AGG_HOURS', 12))
     wcd_min = float(cfg.get('WCD_MIN', -2000.0))
-    ds = xr.open_dataset(src)
-    lat_i = np.where((ds.lat >= cfg['LAT_MIN']) & (ds.lat <= cfg['LAT_MAX']))[0]
-    lon_i = np.where((ds.lon >= cfg['LON_MIN']) & (ds.lon <= cfg['LON_MAX']))[0]
-    ds = ds.isel(lat=_block(lat_i), lon=_block(lon_i))
+    ds, src, variables = open_hourly(cfg)
     nlat, nlon = ds.sizes['lat'], ds.sizes['lon']
     t = pd.DatetimeIndex(ds.time.values)
     not_train = set(cfg.get('EXCLUDE_YEARS', [])) | set(cfg.get('VAL_YEARS', [])) | set(cfg.get('TEST_YEARS', []))
     years = sorted(set(t.year) - not_train)
-    variables = [v for v in ds.data_vars if v != 'ltg' and {'lat', 'lon'} <= set(ds[v].dims)]
+    points = args.points or 150_000
     print(f"Training years {years[0]}–{years[-1]} ({len(years)} years). Not read: "
           f"{', '.join(str(y) for y in sorted(not_train & set(t.year)))} (validation, test, excluded).", flush=True)
     print(f"{os.path.basename(src)}: {len(variables)} variables, {nlat} × {nlon} cells, "
-          f"{agg}-h windows, {args.points:,} cell-windows sampled per season and year.\n", flush=True)
+          f"{agg}-h windows, {points:,} cell-windows sampled per season and year.\n", flush=True)
 
     rng = np.random.default_rng(args.seed)
-    samples = {s: [] for s in SEASONS}           # per season: one dict of sampled values per year
+    samples = {s: [] for s in SEASONS}
     blocks = [(y, s) for y in years for s in SEASONS]
     t_start = time.time()
     for b, (yr, sname) in enumerate(blocks, start=1):
@@ -126,26 +212,12 @@ def compute(cfg, args):
         H = complete_windows(sub.time.values, agg)
         H = H[hour_ok[H].all(1)]
         n_cells = nlat * nlon
-        pick = rng.choice(len(H) * n_cells, size=min(args.points, len(H) * n_cells), replace=False)
+        pick = rng.choice(len(H) * n_cells, size=min(points, len(H) * n_cells), replace=False)
         w, cell = pick // n_cells, pick % n_cells
         iy, ix = (cell // nlon)[:, None], (cell % nlon)[:, None]
-        rows = H[w]                                       # (points, agg) hour indices
-        vals = {'ltg': ltg[rows, iy, ix].sum(1)}
-        for k, v in enumerate(variables, start=1):
-            print(f"\r  {yr} {sname}: {len(H)} windows — variable {k}/{len(variables)} {v:<34}",
-                  end='', flush=True)
-            da = sub[v]
-            if 'time' not in da.dims:                    # a field without time (e.g. a static land–sea mask)
-                vals[v] = da.values.astype('float32')[iy[:, 0], ix[:, 0]]
-                continue
-            a = da.values.astype('float32')
-            if v == 'wcd':                               # same treatment as train_unet.py
-                a = np.nan_to_num(a, nan=0.0).clip(min=wcd_min)
-            with warnings.catch_warnings():
-                warnings.simplefilter('ignore', RuntimeWarning)   # all-NaN windows → NaN (no data)
-                vals[v] = np.nanmean(a[rows, iy, ix], axis=1)
-        if 'cape' in vals and 'precipitation' in vals:
-            vals[REF] = np.clip(vals['cape'], 0, None) * np.clip(vals['precipitation'], 0, None)
+        rows = H[w]
+        vals = window_means(sub, variables, rows, iy, ix, wcd_min, f"{yr} {sname}: {len(H)} windows")
+        vals['ltg'] = ltg[rows, iy, ix].sum(1)
         samples[sname].append((yr, vals))
         spent = time.time() - t_start
         left = (len(blocks) - b) * spent / b
@@ -153,61 +225,113 @@ def compute(cfg, args):
               + (f" (about {_dur(left)} left)" if b < len(blocks) else '') + ' ' * 30, flush=True)
 
     print('\nComputing the correlations …', flush=True)
-    inputs = set(cfg.get('feature_name', []))
-    rows = []
-    for v in variables + [REF]:
-        r = {'variable': v, 'name': NICE.get(v, ds[v].attrs.get('long_name', v) if v in ds else v),
-             'model_input': v in inputs, 'reference': v == REF}
-        for sname, per_year in samples.items():
-            key = 'sepdec' if sname == 'Sep–Dec' else 'marmay'
-            ys = [vals for _, vals in per_year if v in vals]
-            if not ys:
-                r.update({f'rho_{key}': np.nan, f'lo_{key}': np.nan, f'hi_{key}': np.nan, f'frac_{key}': 0.0})
-                continue
-            rho, frac = spearman(np.concatenate([d[v] for d in ys]), np.concatenate([d['ltg'] for d in ys]))
-            per = [spearman(d[v], d['ltg'])[0] for d in ys]
-            per = [p for p in per if np.isfinite(p)]
-            r.update({f'rho_{key}': rho, f'frac_{key}': frac,
-                      f'lo_{key}': min(per) if len(per) > 1 else np.nan,
-                      f'hi_{key}': max(per) if len(per) > 1 else np.nan})
-        rows.append(r)
-    tab = pd.DataFrame(rows)
+    tab = summarise(samples, variables, set(cfg.get('feature_name', [])), rank_corr, 'ltg', None)
     tab['years'] = f'{years[0]}-{years[-1]}'
     tab['agg_hours'] = agg
     return tab
 
 
-def print_table(tab):
-    tab = tab.reindex(tab['rho_sepdec'].abs().sort_values(ascending=False, na_position='last').index)
+# ── 2) validation years: correlation with the U-Net's mistakes ────────────────────────────────
+def compute_errors(cfg, args):
+    agg = int(cfg.get('AGG_HOURS', 12))
+    wcd_min = float(cfg.get('WCD_MIN', -2000.0))
+    thr = float(cfg.get('FSS_THRESHOLD', 1.0))
+    data_dir = cfg.get('DATA_DIR') or os.path.join(HERE, 'data')
+    vpath = os.path.join(data_dir, os.path.basename(cfg['VAL_PRED_PATH']))
+    if not os.path.exists(vpath):
+        raise SystemExit(f"{vpath} not found — run train_unet.py first (it saves the validation predictions).")
+    vp = xr.open_dataset(vpath)
+    rate_all = vp['pred_count_raw']                    # U-Net expected strokes (before calibration)
+    obs_all = vp['obs_count']
+    vt = pd.DatetimeIndex(vp.time.values)
+    years = sorted(set(vt.year))
+    ds, src, variables = open_hourly(cfg)
+    ds = ds.sel(lat=vp.lat.values, lon=vp.lon.values, method='nearest', tolerance=1e-4)   # the model's grid
+    nlat, nlon = ds.sizes['lat'], ds.sizes['lon']
+    hour_pos = pd.Series(np.arange(ds.sizes['time']), index=pd.DatetimeIndex(ds.time.values))
+    points = args.points or 400_000
+    print(f"Validation years {', '.join(map(str, years))} — predictions: {os.path.basename(vpath)}. "
+          f"The test year is not read.", flush=True)
+    print(f"{os.path.basename(src)}: {len(variables)} variables on the model grid ({nlat} × {nlon} cells), "
+          f"{points:,} cell-windows sampled per season and year, lightning = ≥ {thr:g} stroke per {agg} h.\n",
+          flush=True)
+
+    rng = np.random.default_rng(args.seed)
+    samples = {s: [] for s in SEASONS}
+    for yr in years:
+        for sname, months in SEASONS.items():
+            t0 = time.time()
+            wsel = np.where((vt.year == yr) & vt.month.isin(months))[0]
+            if len(wsel) == 0:
+                continue
+            starts = hour_pos.reindex(vt[wsel]).values
+            if np.isnan(starts).any():
+                raise SystemExit(f"{yr} {sname}: some validation windows are not in {os.path.basename(src)}")
+            starts = starts.astype(int)
+            h0 = int(starts.min())
+            sub = ds.isel(time=slice(h0, int(starts.max()) + agg))
+            obs = obs_all.isel(time=wsel).values.reshape(len(wsel), -1)
+            rate = rate_all.isel(time=wsel).values.reshape(len(wsel), -1)
+            cand = np.flatnonzero(np.isfinite(obs).ravel())
+            pick = rng.choice(cand, size=min(points, len(cand)), replace=False)
+            w, cell = pick // (nlat * nlon), pick % (nlat * nlon)
+            iy, ix = (cell // nlon)[:, None], (cell % nlon)[:, None]
+            rows = (starts[w] - h0)[:, None] + np.arange(agg)
+            vals = window_means(sub, variables, rows, iy, ix, wcd_min, f"{yr} {sname}: {len(wsel)} windows")
+            vals['event'] = (obs[w, cell] >= thr).astype('float32')
+            vals['rate'] = rate[w, cell]
+            samples[sname].append((yr, vals))
+            print(f"\r  {yr} {sname}: {len(wsel)} windows, {len(pick):,} cell-windows, "
+                  f"{vals['event'].mean():.1%} with lightning — done in {_dur(time.time() - t0)}" + ' ' * 30,
+                  flush=True)
+
+    print('\nComputing the correlations …', flush=True)
+    tab = summarise(samples, variables, set(cfg.get('feature_name', [])), partial_rank_corr, 'event', 'rate')
+    tab['years'] = f'{years[0]}-{years[-1]}'
+    tab['agg_hours'] = agg
+    return tab
+
+
+# ── output ────────────────────────────────────────────────────────────────────────────────────
+def _sorted(tab):
+    return tab.reindex(tab['rho_sepdec'].abs().sort_values(ascending=False, na_position='last').index)
+
+
+def print_table(tab, head, train_tab=None):
     fmt = lambda r, lo, hi: ('   no data         ' if not np.isfinite(r) else
-                             f"{r:+.2f}" + (f" ({lo:+.2f} to {hi:+.2f})" if np.isfinite(lo) else ' ' * 15))
-    print(f"\n  {'variable':<32} {'Sep–Dec ρ (single years)':<26} {'Mar–May ρ (single years)':<26} model input")
-    for _, r in tab.iterrows():
+                             f"{r:+.3f}" + (f" ({lo:+.3f} to {hi:+.3f})" if np.isfinite(lo) else ' ' * 18))
+    ref = dict(zip(train_tab['variable'], train_tab['rho_sepdec'])) if train_tab is not None else {}
+    print(f"\n  {'variable':<32} {head + ' Sep–Dec':<29} {head + ' Mar–May':<29} "
+          + ('ρ with lightning (training, Sep–Dec)  ' if ref else '') + 'model input')
+    for _, r in _sorted(tab).iterrows():
         note = ' (data in {:.0%} of windows)'.format(r['frac_sepdec']) if 0 < r['frac_sepdec'] < 0.95 else ''
-        print(f"  {r['name'][:32]:<32} {fmt(r['rho_sepdec'], r['lo_sepdec'], r['hi_sepdec']):<26} "
-              f"{fmt(r['rho_marmay'], r['lo_marmay'], r['hi_marmay']):<26} "
-              f"{'yes' if r['model_input'] else ('reference' if r['reference'] else '')}{note}")
+        tr = (f"{ref[r['variable']]:+.2f}" if np.isfinite(ref.get(r['variable'], np.nan)) else '') if ref else None
+        print(f"  {r['name'][:32]:<32} {fmt(r['rho_sepdec'], r['lo_sepdec'], r['hi_sepdec']):<29} "
+              f"{fmt(r['rho_marmay'], r['lo_marmay'], r['hi_marmay']):<29} "
+              + (f"{tr:<38}" if tr is not None else '')
+              + f"{'yes' if r['model_input'] else ('reference' if r['reference'] else '')}{note}")
 
 
-def plot(tab, path):
+def plot(tab, path, title, note, xlabel):
     plt.rcParams.update({'font.size': 8, 'axes.spines.top': False, 'axes.spines.right': False,
                          'legend.frameon': False, 'pdf.fonttype': 42})
-    tab = tab.reindex(tab['rho_sepdec'].abs().sort_values(ascending=False, na_position='last').index)
+    tab = _sorted(tab)
     n = len(tab)
     fig, ax = plt.subplots(figsize=(7.2, 0.26 * n + 1.3))
     y = np.arange(n)
     h = 0.4
-    for k, (sname, key) in enumerate([('Sep–Dec', 'sepdec'), ('Mar–May', 'marmay')]):
+    for k, sname in enumerate(SEASONS):
+        key = KEYS[sname]
         yy = y + (k - 0.5) * h
-        rho = tab[f'rho_{key}'].values
-        lo, hi = tab[f'lo_{key}'].values, tab[f'hi_{key}'].values
+        rho = tab[f'rho_{key}'].values.astype(float)
+        lo, hi = tab[f'lo_{key}'].values.astype(float), tab[f'hi_{key}'].values.astype(float)
         ok = np.isfinite(rho)
         ax.barh(yy[ok], rho[ok], height=h * 0.85, color=COLORS[sname], label=sname, zorder=2)
         e = ok & np.isfinite(lo)
-        ax.errorbar(rho[e], yy[e], xerr=[rho[e] - lo[e], hi[e] - rho[e]], fmt='none', ecolor='0.25',
-                    elinewidth=0.6, capsize=1.5, zorder=3)
+        ax.errorbar(rho[e], yy[e], xerr=[np.maximum(rho[e] - lo[e], 0), np.maximum(hi[e] - rho[e], 0)],
+                    fmt='none', ecolor='0.25', elinewidth=0.6, capsize=1.5, zorder=3)
         for yv in yy[~ok]:
-            ax.text(0.005, yv, 'no data (Jan–Aug not downloaded)' if sname == 'Mar–May' else 'no data',
+            ax.text(0.003, yv, 'no data (Jan–Aug not downloaded)' if sname == 'Mar–May' else 'no data',
                     fontsize=6, color='0.45', va='center', ha='left')
     ax.set_yticks(y)
     ax.set_yticklabels(tab['name'])
@@ -216,19 +340,17 @@ def plot(tab, path):
             tick.set_fontweight('bold')
         if r['reference']:
             tick.set_fontstyle('italic')
-    ax.invert_yaxis()
     ax.set_ylim(n - 0.4, -0.6)
     ax.axvline(0, color='k', lw=0.6, zorder=2)
     ax.grid(axis='x', color='0.9', lw=0.5, zorder=0)
     lim = np.nanmax(np.abs(tab[['rho_sepdec', 'hi_sepdec', 'lo_sepdec', 'rho_marmay', 'hi_marmay',
                                 'lo_marmay']].values.astype(float)))
-    ax.set_xlim(-max(lim * 1.1, 0.1), max(lim * 1.1, 0.1))
-    agg, years = int(tab['agg_hours'].iloc[0]), tab['years'].iloc[0].replace('-', '–')
-    ax.set_xlabel(f'Spearman ρ with WWLLN strokes per cell per {agg} h   (training years {years})')
-    ax.set_title('Which variables go together with lightning?', fontsize=9, loc='left', pad=14)
-    ax.text(0, 1.005, 'bold = input of the model now   ·   error bars = lowest to highest single training year',
-            transform=ax.transAxes, fontsize=7, color='0.35', va='bottom')
-    ax.legend(loc='lower right', bbox_to_anchor=(1.0, 1.0), ncol=2, fontsize=7, handlelength=1.2)
+    lim = max(lim * 1.1, 0.02)
+    ax.set_xlim(-lim, lim)
+    ax.set_xlabel(xlabel)
+    ax.set_title(title, fontsize=9, loc='left', pad=14)
+    ax.text(0, 1.005, note, transform=ax.transAxes, fontsize=7, color='0.35', va='bottom')
+    ax.legend(loc='lower right', bbox_to_anchor=(1.0, 1.045), ncol=2, fontsize=7, handlelength=1.2)
     fig.tight_layout()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     fig.savefig(path, dpi=200)
@@ -237,24 +359,39 @@ def plot(tab, path):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__.split('\n')[1])
+    ap = argparse.ArgumentParser(description='Spearman correlations of the input variables with lightning '
+                                             '(--errors: with the U-Net\'s mistakes)')
+    ap.add_argument('--errors', action='store_true',
+                    help='correlate with the U-Net\'s mistakes on the validation years (partial rank correlation)')
     ap.add_argument('--replot', action='store_true', help='redraw the figure from the saved table')
-    ap.add_argument('--points', type=int, default=150_000, help='cell-windows sampled per season and year')
+    ap.add_argument('--points', type=int, default=None,
+                    help='cell-windows sampled per season and year (default 150,000; --errors 400,000)')
     ap.add_argument('--seed', type=int, default=0)
     args = ap.parse_args()
     cfg = read_train_config(TRAIN_SCRIPT)
     agg = int(cfg.get('AGG_HOURS', 12))
     data_dir = cfg.get('DATA_DIR') or os.path.join(HERE, 'data')
-    csv_path = os.path.join(data_dir, f'spearman_inputs_{agg}h.csv')
-    fig_path = os.path.join(HERE, 'figures', 'inputs', f'spearman_{agg}h.png')
+    name = 'errors' if args.errors else 'inputs'
+    csv_path = os.path.join(data_dir, f'spearman_{name}_{agg}h.csv')
+    fig_path = os.path.join(HERE, 'figures', 'inputs', f"spearman{'_errors' if args.errors else ''}_{agg}h.png")
     if args.replot:
         tab = pd.read_csv(csv_path)
     else:
-        tab = compute(cfg, args)
+        tab = compute_errors(cfg, args) if args.errors else compute(cfg, args)
         tab.to_csv(csv_path, index=False)
         print(f"\nTable saved: {csv_path}")
-    print_table(tab)
-    plot(tab, fig_path)
+    years = tab['years'].iloc[0].replace('-', '–')
+    if args.errors:
+        train_csv = os.path.join(data_dir, f'spearman_inputs_{agg}h.csv')
+        print_table(tab, 'with mistakes', pd.read_csv(train_csv) if os.path.exists(train_csv) else None)
+        plot(tab, fig_path, 'Which variables know something the U-Net misses?',
+             '0 = nothing new beyond the U-Net forecast   ·   bold = model input now   ·   error bars = single years',
+             f'partial rank correlation with lightning (≥ 1 stroke per {agg} h)   (validation years {years})')
+    else:
+        print_table(tab, 'ρ')
+        plot(tab, fig_path, 'Which variables go together with lightning?',
+             'bold = model input now   ·   error bars = lowest to highest single training year',
+             f'Spearman ρ with WWLLN strokes per cell per {agg} h   (training years {years})')
     print(f"\nFigure saved: {fig_path} (+ .pdf)")
 
 
