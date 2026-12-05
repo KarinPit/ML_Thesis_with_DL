@@ -590,6 +590,10 @@ else:
     ytr_ds = dsm[[TARGET]].isel(time=idx_train)
     ym = every(ytr_ds.groupby('time.month').mean(dim=['time', 'lat', 'lon']), ytr_ds.mean(dim=['time', 'lat', 'lon']))
     ysd = every(ytr_ds.groupby('time.month').std(dim=['time', 'lat', 'lon']), ytr_ds.std(dim=['time', 'lat', 'lon']))
+    if cfg.get('NORM', 'month') == 'all':               # one mean/std for every month, as in train_unet.py
+        _12 = np.arange(1, 13)
+        xm, xs = (f(dim=['time', 'lat', 'lon']).expand_dims(month=_12) for f in (Xtr_ds.mean, Xtr_ds.std))
+        ym, ysd = (f(dim=['time', 'lat', 'lon']).expand_dims(month=_12) for f in (ytr_ds.mean, ytr_ds.std))
 
     def to_tensor(d):
         arr = np.nan_to_num(np.moveaxis(np.array(d.to_array()), 0, -1), nan=0.0)

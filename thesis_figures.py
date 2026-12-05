@@ -1217,9 +1217,12 @@ class ModelCtx:
             if v in dsm:
                 dsm[v] = np.log1p(dsm[v].clip(min=0))
         tr = dsm.isel(time=c['idx_tr'])
-        xm = tr.groupby('time.month').mean(dim=['time', 'lat', 'lon'])
-        xs = tr.groupby('time.month').std(dim=['time', 'lat', 'lon'])
-        Z = ((dsm.groupby('time.month') - xm).groupby('time.month') / xs).fillna(0)
+        if D.A.get('norm', 'month') == 'all':          # one mean/std per input (train_unet.py NORM = 'all')
+            Z = ((dsm - tr.mean(dim=['time', 'lat', 'lon'])) / tr.std(dim=['time', 'lat', 'lon'])).fillna(0)
+        else:                                            # per calendar month (older runs, --norm month)
+            xm = tr.groupby('time.month').mean(dim=['time', 'lat', 'lon'])
+            xs = tr.groupby('time.month').std(dim=['time', 'lat', 'lon'])
+            Z = ((dsm.groupby('time.month') - xm).groupby('time.month') / xs).fillna(0)
         self.Z = np.nan_to_num(np.stack([Z[v].values for v in feats], axis=1)).astype('float32')   # (T, F, y, x)
         self.feats, self.n_lags = feats, n_lags
         self.model = ns['SimpleCNN'](len(feats) * n_lags, len(c['lats']), len(c['lons']))
@@ -1541,7 +1544,8 @@ def T2_model(D):
         ['Architecture', 'U-Net-style encoder–decoder without skip connections (Jones et al. 2026)'],
         ['Channels', 'encoder 32, 16; centre 8; decoder 16, 32; 1 × 1 output'],
         ['Parameters', f"{md.get('n_params', '?'):,}" if isinstance(md.get('n_params'), int) else '?'],
-        ['Inputs', f"{len(A.get('features') or [])} fields, {D.agg}-h means, standardised per month"],
+        ['Inputs', f"{len(A.get('features') or [])} fields, {D.agg}-h means, standardised "
+                   + ("per calendar month" if A.get('norm', 'month') == 'month' else "over all months (one mean and std per input)")],
         ['Loss', A.get('loss_desc', A.get('loss', '?'))],
         ['Optimiser', f"Adam, learning rate {hp.get('lr', '?')}, gradient clipping {hp.get('grad_clip', '?')}"],
         ['Batch size / max. epochs', f"{hp.get('batch_size', '?')} / {hp.get('max_epochs', '?')}"],

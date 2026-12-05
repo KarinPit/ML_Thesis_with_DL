@@ -57,6 +57,12 @@ N_TRAIN_YEARS = None           # None = all training years; N = only the last N 
 
 SEED       = 13                # random seed (other seeds: --seed 14 …)
 
+NORM       = 'all'             # how inputs are standardised (z-score):
+                               #   'all'   = one mean and std per input, over all months of the training years:
+                               #             the model sees actual levels (July CAPE high, January CAPE low)
+                               #   'month' = a separate mean and std for each calendar month (the earlier runs):
+                               #             the model sees only how unusual a value is for its month
+
 ACTIVE_MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]   # months used for TRAINING and VALIDATION.
                                # [10, 11, 12] = the Oct–Dec runs (files named _OND_, as before);
                                # the whole year writes files named _ALL_. Other months: --months 6 7 8
@@ -74,8 +80,10 @@ _ap.add_argument('--lags', type=int, help='N_LAGS: number of windows the model s
 _ap.add_argument('--lag-control', action='store_true', help='LAG_CONTROL: earlier slots from random other windows')
 _ap.add_argument('--train-years', type=int, help='N_TRAIN_YEARS: train on the last N training years only (learning curve)')
 _ap.add_argument('--seed', type=int, help='SEED: random seed')
+_ap.add_argument('--norm', choices=['all', 'month'], help="NORM: 'all' (one mean/std) or 'month' (per calendar month)")
 _ap.add_argument('--months', type=int, nargs='+', help='ACTIVE_MONTHS, e.g. --months 10 11 12 (the Oct–Dec run)')
 _ap.add_argument('--retrain', action='store_true', help='RETRAIN = True')
+_ap.add_argument('--show-test', action='store_true', help='also print the test-year scores (only for the final model)')
 _args, _ = _ap.parse_known_args()
 if _args.lags:
     N_LAGS = _args.lags
@@ -85,8 +93,11 @@ if _args.train_years:
     N_TRAIN_YEARS = _args.train_years
 if _args.seed is not None:
     SEED = _args.seed
+if _args.norm:
+    NORM = _args.norm
 if _args.retrain:
     RETRAIN = True
+SHOW_TEST = bool(_args.show_test)
 if _args.months:
     ACTIVE_MONTHS = sorted(set(_args.months))
 
@@ -99,7 +110,8 @@ PREP_PATH  = f'{DATA_DIR}/jones_israel_{AGG_HOURS}h_{CACHE_SEASON}.nc'  # cached
 
 # '' for the main run; e.g. '_lags3', '_lags3ctrl', '_train4y', '_seed14', '_lags3_seed14'
 RUN_TAG    = ((f'_lags{N_LAGS}' if N_LAGS > 1 else '') + ('ctrl' if N_LAGS > 1 and LAG_CONTROL else '')
-              + (f'_train{N_TRAIN_YEARS}y' if N_TRAIN_YEARS else '') + (f'_seed{SEED}' if SEED != 13 else ''))
+              + (f'_train{N_TRAIN_YEARS}y' if N_TRAIN_YEARS else '') + (f'_seed{SEED}' if SEED != 13 else '')
+              + (f'_norm{NORM}' if NORM != 'all' else ''))
 RUN_NAME   = f'{AGG_HOURS}h_{LOSS}' + ('_jonesnorm' if LOSS == 'mse' and MSE_UNNORM == 'jones' else '') + RUN_TAG
 CKPT_PATH  = f'{DATA_DIR}/unet_{AGG_HOURS}h_{LOSS}{SEASON_TAG}{RUN_TAG}_best.pt'   # same model for both MSE un-normalisations
 OUT_PATH   = f'{DATA_DIR}/unet_{RUN_NAME}_{SEASON}_predictions.nc'
@@ -113,8 +125,8 @@ LON_MIN, LON_MAX = 10.0, 39.0
 #          IMERG 2025 and rebuilding the data files, remove 2025 from this list.
 #   2023 — unusual year (few storms, mostly over land)
 EXCLUDE_YEARS = [2023, 2025]
-VAL_YEARS     = [2021]
-TEST_YEARS    = [2022, 2024]
+VAL_YEARS     = [2021, 2022]   # all choices (settings, experiments, early stopping, calibration) are made on these
+TEST_YEARS    = [2024]         # the final exam: its scores are not printed (--show-test, once, at the very end)
 # everything else (2013–2020) is training
 
 # Excluded years that should still get predictions (the model never trains or validates on them), e.g.
@@ -155,6 +167,8 @@ if not (isinstance(N_LAGS, int) and N_LAGS >= 1):
     sys.exit(f"N_LAGS must be a whole number ≥ 1 (got {N_LAGS!r})")
 if LAG_CONTROL and N_LAGS == 1:
     sys.exit("LAG_CONTROL needs N_LAGS > 1 (e.g. --lags 3 --lag-control)")
+if NORM not in ('all', 'month'):
+    sys.exit(f"NORM must be 'all' or 'month' (got {NORM!r})")
 if MSE_UNNORM not in ('direct', 'jones'):
     sys.exit(f"MSE_UNNORM must be 'direct' or 'jones' (got {MSE_UNNORM!r})")
 if not (isinstance(AGG_HOURS, int) and AGG_HOURS >= 1):
@@ -166,7 +180,8 @@ if 24 % AGG_HOURS and AGG_HOURS % 24:
 DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
 print(f"Using device: {DEVICE} | LOSS={LOSS}" + (f" ({MSE_UNNORM} un-normalisation)" if LOSS == 'mse' else '')
       + f" | window {AGG_HOURS} h | CALIBRATE={CALIBRATE}"
-      + (f" | run tag '{RUN_TAG}'" if RUN_TAG else '') + f" | seed {SEED}", flush=True)
+      + (f" | run tag '{RUN_TAG}'" if RUN_TAG else '') + f" | seed {SEED}"
+      + f" | inputs standardised {'over all months' if NORM == 'all' else 'per month'}", flush=True)
 random.seed(SEED); np.random.seed(SEED); torch.manual_seed(SEED)
 
 
@@ -307,9 +322,10 @@ else:
 X_tr, X_va, X_te = (ds_model[feature_name].isel(time=i) for i in (idx_train, idx_val, idx_test))
 y_tr, y_va       = (ds_model[output_name].isel(time=i)  for i in (idx_train, idx_val))
 
-# Inputs are standardised per calendar month with the mean/std of the TRAINING YEARS. For months the model
-# is not trained on (Oct–Dec model tested on the whole year) these come from the inputs of the training
-# years in those months — inputs only, no lightning, and never from validation or test years.
+# Inputs are standardised with the mean/std of the TRAINING YEARS (never validation or test years):
+#   NORM = 'all'   one mean/std per input over all their months (inputs only, no lightning)
+#   NORM = 'month' a mean/std per calendar month; for months the model is not trained on (Oct–Dec model
+#                  tested on the whole year) they come from the training years' inputs in those months
 _tr_years = sorted(set(years[idx_train].tolist()))
 X_stats = ds_model[feature_name].isel(time=np.where(np.isin(years, _tr_years))[0])
 
@@ -325,6 +341,12 @@ train_y_mean = _every_month(y_tr.groupby('time.month').mean(dim=['time', 'lat', 
                             y_tr.mean(dim=['time', 'lat', 'lon']))                            # windows only
 train_y_std  = _every_month(y_tr.groupby('time.month').std(dim=['time', 'lat', 'lon']),
                             y_tr.std(dim=['time', 'lat', 'lon']))
+if NORM == 'all':      # the same mean/std for every month (kept in the per-month form, so the code below is shared)
+    _12 = np.arange(1, 13)
+    train_X_mean = X_stats.mean(dim=['time', 'lat', 'lon']).expand_dims(month=_12)
+    train_X_std  = X_stats.std(dim=['time', 'lat', 'lon']).expand_dims(month=_12)
+    train_y_mean = y_tr.mean(dim=['time', 'lat', 'lon']).expand_dims(month=_12)
+    train_y_std  = y_tr.std(dim=['time', 'lat', 'lon']).expand_dims(month=_12)
 
 def zscore_X(d):
     return ((d.groupby('time.month') - train_X_mean).groupby('time.month') / train_X_std).fillna(0)
@@ -452,7 +474,7 @@ except (OSError, TypeError):
 run_meta = {'train_years': TRAIN_YEARS, 'val_years': list(VAL_YEARS), 'test_years': list(TEST_YEARS),
             'excluded_years': list(EXCLUDE_YEARS), 'features': list(feature_name), 'loss': LOSS,
             'log_features': list(LOG_FEATURES), 'agg_hours': AGG_HOURS, 'months': list(ACTIVE_MONTHS),
-            'test_months': list(TEST_MONTHS), 'n_lags': N_LAGS, 'lag_control': bool(LAG_CONTROL),
+            'test_months': list(TEST_MONTHS), 'norm': NORM, 'n_lags': N_LAGS, 'lag_control': bool(LAG_CONTROL),
             'hyperparams': {'seed': SEED, 'batch_size': BATCH_SIZE, 'max_epochs': EPOCHS, 'patience': PATIENCE,
                             'lr': LR, 'grad_clip': GRAD_CLIP},
             'model': {'name': type(model).__name__, 'source_md5': _model_md5,
@@ -474,7 +496,7 @@ else:
                  f"validation/test years (data leakage). Set RETRAIN = True.")
     changed = [k for k in ('train_years', 'features', 'loss', 'log_features', 'agg_hours', 'months')
                if saved_meta.get(k) != run_meta[k]]
-    changed += [k for k, default in (('n_lags', 1), ('lag_control', False))      # older passports: defaults
+    changed += [k for k, default in (('n_lags', 1), ('lag_control', False), ('norm', 'month'))   # older passports
                 if saved_meta.get(k, default) != run_meta[k]]
     if changed:
         sys.exit(f"Refusing to reuse {CKPT_PATH}: settings changed since it was trained ({changed}). "
@@ -562,7 +584,7 @@ def save_predictions(path, pred, pred_raw, obs, extra_attrs=None):
         'ckpt_trained_at': str(run_meta.get('trained_at')),
         # full configuration, so the figure scripts can label the run and keep different set-ups apart
         'run_name': RUN_NAME, 'log_features': json.dumps(list(LOG_FEATURES)), 'months': json.dumps(ACTIVE_MONTHS),
-        'test_months': json.dumps(TEST_MONTHS),
+        'test_months': json.dumps(TEST_MONTHS), 'norm': NORM,
         'domain': json.dumps([LAT_MIN, LAT_MAX, LON_MIN, LON_MAX]), 'wcd_min': WCD_MIN,
         'fss_threshold': FSS_THRESHOLD, 'fss_window': FSS_WINDOW,
         'hyperparams': json.dumps(run_meta['hyperparams']), 'model': json.dumps(run_meta['model']),
@@ -614,8 +636,66 @@ def report(pred, name):
     print(f"  R² all pixels (log1p)     : {r2_score(np.log1p(o), np.log1p(p)):.3f}")
     print(f"  Mean FSS (3×3, ≥1)        : {np.nanmean(fss):.3f}")
 
-print(f"\n{'='*58}\n  TEST SET  {TEST_YEARS}  — LOSS={LOSS}\n{'='*58}")
-report(pred_test_raw, 'raw model output')
-if CALIBRATE:
-    report(pred_test, 'quantile-mapped')
-print(f"{'='*58}", flush=True)
+def fss_windows(obs, pred, w):
+    """FSS of every window (≥ FSS_THRESHOLD strokes, w × w cells); NaN where neither field has an event."""
+    ob = (obs >= FSS_THRESHOLD).astype('float32'); pb = (pred >= FSS_THRESHOLD).astype('float32')
+    of = uniform_filter(ob, size=(1, w, w), mode='constant'); pf = uniform_filter(pb, size=(1, w, w), mode='constant')
+    num, den = ((pf - of) ** 2).sum((1, 2)), (pf ** 2 + of ** 2).sum((1, 2))
+    out = np.full(len(obs), np.nan); ok = den > 0
+    out[ok] = 1 - num[ok] / den[ok]
+    return out
+
+def block_ci(vals, times, days=7, n=1000):
+    """95 % interval of the mean, resampling whole 7-day blocks (storms last days)."""
+    ok = np.isfinite(vals)
+    if ok.sum() < 3:
+        return np.nan, np.nan
+    t = pd.DatetimeIndex(times)[ok]
+    blk = np.asarray((t - t.min()).days // days)
+    ub, inv = np.unique(blk, return_inverse=True)
+    sums, cnt = np.bincount(inv, vals[ok]), np.bincount(inv).astype(float)
+    pick = np.random.default_rng(0).integers(0, len(ub), (n, len(ub)))
+    return tuple(np.percentile(sums[pick].sum(1) / cnt[pick].sum(1), [2.5, 97.5]))
+
+pred_val = np.interp(pred_val_raw, qp, qo).reshape(pred_val_raw.shape) if CALIBRATE else pred_val_raw
+obs_val_np = np.nan_to_num(obs_counts_val.values.astype('float32'))
+vt = pd.DatetimeIndex(obs_counts_val.time.values)
+fv = {w: fss_windows(obs_val_np, pred_val, w) for w in (1, 3, 5)}
+print(f"\n{'='*66}\n  VALIDATION  {VAL_YEARS}  — FSS of the {'calibrated' if CALIBRATE else 'raw'} output, ≥ "
+      f"{FSS_THRESHOLD:g} stroke per {AGG_HOURS} h\n  (choose settings on these numbers; the test year stays unseen)"
+      f"\n{'='*66}\n            1×1      3×3  (95% CI)          5×5")
+val_rows = {}
+for label, sel in [(str(y), vt.year == y) for y in VAL_YEARS] + ([('both', np.ones(len(vt), bool))]
+                                                                 if len(VAL_YEARS) > 1 else []):
+    m = {w: float(np.nanmean(fv[w][sel])) for w in (1, 3, 5)}
+    lo, hi = block_ci(fv[3][sel], vt[sel])
+    val_rows[label] = (m, lo, hi)
+    print(f"  {label:6s}   {m[1]:.3f}    {m[3]:.3f}  ({lo:.3f}–{hi:.3f})    {m[5]:.3f}")
+if len(set(vt.month)) > 4:
+    seasons = [('DJF', (12, 1, 2)), ('MAM', (3, 4, 5)), ('JJA', (6, 7, 8)), ('SON', (9, 10, 11))]
+    print("  3×3 by season:  " + '   '.join(f"{n} {np.nanmean(fv[3][np.isin(vt.month, ms)]):.3f}"
+                                           for n, ms in seasons if np.isin(vt.month, ms).any()))
+print(f"{'='*66}", flush=True)
+
+# one line per run in data/validation_log.csv, so experiments can be compared later
+m, lo, hi = val_rows['both' if len(VAL_YEARS) > 1 else str(VAL_YEARS[0])]
+_log = os.path.join(DATA_DIR, 'validation_log.csv')
+_new = not os.path.exists(_log)
+with open(_log, 'a') as fh:
+    if _new:
+        fh.write('date,run,months,val_years,fss_1x1,fss_3x3,ci_low,ci_high,fss_5x5,best_epoch\n')
+    _tr = run_meta.get('training') if isinstance(run_meta.get('training'), dict) else {}
+    fh.write(f"{datetime.datetime.now():%Y-%m-%d %H:%M},{RUN_NAME}_{SEASON} (norm {NORM}),{' '.join(map(str, ACTIVE_MONTHS))},"
+             f"{' '.join(map(str, VAL_YEARS))},{m[1]:.4f},{m[3]:.4f},{lo:.4f},{hi:.4f},{m[5]:.4f},"
+             f"{_tr.get('best_epoch', '')}\n")
+print(f"  (added to {_log})", flush=True)
+
+if SHOW_TEST:
+    print(f"\n{'='*58}\n  TEST SET  {TEST_YEARS}  — LOSS={LOSS}\n{'='*58}")
+    report(pred_test_raw, 'raw model output')
+    if CALIBRATE:
+        report(pred_test, 'quantile-mapped')
+    print(f"{'='*58}", flush=True)
+else:
+    print(f"\n  Test year(s) {TEST_YEARS}: predictions saved, scores not shown. Print them once, with the final "
+          f"model: python train_unet.py --show-test", flush=True)
