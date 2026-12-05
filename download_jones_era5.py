@@ -17,7 +17,19 @@ stopped. The same happens if the connection to the machine drops. Only one copy 
                    cloud ice and liquid, land-sea mask, cloud ice at 500/1000 hPa). The pressure-level fields
                    are the slow part (every hour reads the whole 3-D field), so this is several times faster.
                    The other variables of the yearly file are NaN for those months.
+
+--fill VAR ...     fills in variables for months that are already in the yearly files (months downloaded with
+                   --model-vars-only, where these variables are NaN). Only the named variables are downloaded;
+                   everything else in those months stays as it is. Derived fields that use them are
+                   recomputed when all their ingredients are there: rh_avg (temperature + specific_humidity),
+                   wind_shear (u + v wind), wcd (zero_degree_level + cloud_base_height). Months that already
+                   have the variables are skipped, so it can be stopped and started again like a download.
+                   Pressure-level variables come at 500 and 1000 hPa, as always. Example:
+    python download_jones_era5.py --years $(seq 2013 2024) --months $(seq 1 8) --fill temperature specific_humidity
+                   Afterwards rebuild the model's data files:
+    python build_jones_netcdf.py --years $(seq 2013 2024) --overwrite
 """
+import hashlib
 import os
 import numpy as np
 import xarray as xr
@@ -165,6 +177,145 @@ class Clock:
 PARTS = []          # the .part file being written right now (removed if you press Ctrl+C)
 
 
+def add_derived(d, only_if=None):
+    """Derived fields, where all their ingredients are in `d`. only_if (--fill): recompute only the derived
+    fields that use one of these variables."""
+    def want(*ingredients):
+        return set(ingredients) <= set(d.data_vars) and (only_if is None or bool(set(ingredients) & set(only_if)))
+    if want('zero_degree_level', 'cloud_base_height'):
+        d['wcd'] = d['zero_degree_level'] - d['cloud_base_height']            # warm cloud depth [m]
+        d['wcd'].attrs = {'long_name': 'Warm Cloud Depth (ZDL - CBH)', 'units': 'm'}
+    if want('u_component_of_wind', 'v_component_of_wind'):
+        d['wind_shear'] = np.sqrt(
+            (d['u_component_of_wind'].sel(level=500) - d['u_component_of_wind'].sel(level=1000))**2 +
+            (d['v_component_of_wind'].sel(level=500) - d['v_component_of_wind'].sel(level=1000))**2)
+        d['wind_shear'].attrs = {'long_name': 'Deep-layer wind shear (500-1000 hPa)', 'units': 'm/s'}
+    if want('specific_humidity', 'temperature'):
+        def compute_rh(q, T, p_hpa):     # RH from q and T (ARCO doesn't store RH)
+            e  = q * p_hpa / (0.622 + 0.378 * q)
+            es = 6.112 * np.exp(17.67 * (T - 273.15) / (T - 29.65))
+            return (e / es * 100).clip(0, 100)
+        rh500  = compute_rh(d['specific_humidity'].sel(level=500),  d['temperature'].sel(level=500),  500)
+        rh1000 = compute_rh(d['specific_humidity'].sel(level=1000), d['temperature'].sel(level=1000), 1000)
+        d['rh_avg'] = (rh500 + rh1000) / 2.0
+        d['rh_avg'].attrs = {'long_name': 'Mean relative humidity (500 & 1000 hPa)', 'units': '%'}
+    return d
+
+
+# ── --fill: add variables to months that are already in the yearly files ─────────────────────────
+def months_to_fill(path, variables, months):
+    """(months where one of `variables` is empty in the yearly file, months not in the file at all).
+    Looks at the first day of each month (a month is always filled as a whole)."""
+    if not variables:
+        return [], []
+    have = months_in_file(path)
+    absent = [m for m in months if m not in have]
+    todo = []
+    if have:
+        with xr.open_dataset(path) as f:
+            t = pd.DatetimeIndex(f['time'].values)
+            for m in months:
+                if m not in have:
+                    continue
+                i0 = int(np.where(t.month == m)[0][0])
+                day = slice(i0, i0 + 24)
+                if any(v not in f or not np.isfinite(f[v].isel(time=day).values).any() for v in variables):
+                    todo.append(m)
+    return todo, absent
+
+
+def fill_into_yearly(new, path):
+    """Put the variables of `new` into the yearly file at new's times (months already in the file). The
+    other variables of those months are kept as they are; derived fields that use a filled variable are
+    recomputed. Written through merge_into_yearly (temporary file first, then renamed)."""
+    with xr.open_dataset(path, chunks={'time': 168}) as old:
+        part = old.sel(time=new['time'].values)
+        for c in ('latitude', 'longitude') + (('level',) if 'level' in new.dims else ()):
+            if part[c].shape != new[c].shape or not np.allclose(part[c].values, new[c].values):
+                raise RuntimeError(f"'{c}' of the new download does not match {os.path.basename(path)}")
+        for v in new.data_vars:
+            if v in part:
+                part[v] = (part[v].dims, new[v].transpose(*part[v].dims).data.astype(part[v].dtype), part[v].attrs)
+            else:                       # first time this variable is in the file: NaN in the other months
+                part[v] = (new[v].dims, new[v].data, new[v].attrs)
+        part = add_derived(part, only_if=list(new.data_vars))
+        merge_into_yearly(part, path, replace=True)
+
+
+def fill_year(year, months, sl_vars, pl_vars, out_dir='data', ds=None, clock=None):
+    """--fill: download `sl_vars` / `pl_vars` for the months of `year` where they are empty, and put them
+    into the yearly files."""
+    paths = {'single': f'{out_dir}/jones_single_level_{year}.nc',
+             'pressure': f'{out_dir}/jones_pressure_level_{year}.nc'}
+    variables = {'single': sl_vars, 'pressure': pl_vars}
+    todo, absent = {}, set()
+    for kind in paths:
+        todo[kind], ab = months_to_fill(paths[kind], variables[kind], months)
+        absent |= set(ab)
+    todo = {kind: [m for m in ms if m not in absent] for kind, ms in todo.items()}
+    months_todo = sorted(set(todo['single']) | set(todo['pressure']))
+    print(f"\n── {year} " + '─' * 60, flush=True)
+    if absent:
+        print(f"  months {sorted(absent)} are not in the yearly files yet — download them first (without "
+              f"--fill). Skipped.", flush=True)
+    if not months_todo:
+        print(f"  the variables are already there — nothing to do.", flush=True)
+        return
+    print(f"  to fill: months {months_todo}", flush=True)
+    ds = ds if ds is not None else open_arco()
+    spatial = dict(latitude=slice(LAT_MAX, LAT_MIN), longitude=slice(LON_MIN, LON_MAX))
+    time_enc = {'time': TIME_ENCODING}
+    tag = '_fill' + hashlib.md5(' '.join(sl_vars + pl_vars).encode()).hexdigest()[:6]   # one name per variable set
+    t_year = time.time()
+    files = {'single': [], 'pressure': []}
+    for m in months_todo:
+        month_start = pd.Timestamp(year, m, 1)
+        month_end   = (month_start + pd.offsets.MonthEnd(1)).replace(hour=23)
+        month_slice = slice(month_start.isoformat(), month_end.isoformat())
+        month_str   = month_start.strftime('%Y_%m')
+        jobs = []
+        if m in todo['single']:
+            jobs.append(('single', f"{', '.join(sl_vars)} (single level)",
+                         lambda: ds[sl_vars].sel(time=month_slice, **spatial),
+                         f'{out_dir}/tmp_jones_single_{month_str}{tag}.nc'))
+        if m in todo['pressure']:
+            jobs.append(('pressure', f"{', '.join(pl_vars)} at {PRESSURE_LEVELS} hPa",
+                         lambda: ds[pl_vars].sel(time=month_slice, **spatial).sel(level=PRESSURE_LEVELS),
+                         f'{out_dir}/tmp_jones_pressure_{month_str}{tag}.nc'))
+        if all(os.path.exists(tmp) for *_, tmp in jobs):
+            print(f"  {month_start:%b %Y}: downloaded in an earlier run, kept", flush=True)
+            if clock:
+                clock.total -= 1
+        else:
+            t0 = time.time()
+            for kind, label, data, tmp in jobs:
+                if os.path.exists(tmp):
+                    continue
+                print(f"  {month_start:%b %Y}: {label}", flush=True)
+                PARTS[:] = [tmp + '.part']
+                with ProgressBar(dt=2):
+                    data().to_netcdf(tmp + '.part', format='NETCDF4', encoding=time_enc)
+                os.replace(tmp + '.part', tmp)          # a month counts only when complete
+                PARTS[:] = []
+            sec = time.time() - t0
+            size = sum(os.path.getsize(tmp) for *_, tmp in jobs) / 1e6
+            print(f"  {month_start:%b %Y}: done in {_dur(sec)} ({size:.0f} MB)"
+                  + (f"  —  {clock.month_done(sec)}" if clock else ''), flush=True)
+        for kind, *_, tmp in jobs:
+            files[kind].append(tmp)
+
+    for kind, fl in files.items():
+        if fl:
+            print(f"  putting {', '.join(variables[kind])} into {os.path.basename(paths[kind])} "
+                  f"(months {sorted(todo[kind])}) ...", flush=True)
+            new = xr.open_mfdataset(fl, combine='by_coords', chunks={'time': 168})
+            fill_into_yearly(new, paths[kind])
+            new.close()
+    for f in files['single'] + files['pressure']:      # the months are now in the yearly files
+        os.remove(f)
+    print(f"  {year} done in {_dur(time.time() - t_year)}", flush=True)
+
+
 def download_era5(year, months, out_dir='data', model_vars_only=False, ds=None, clock=None):
     """Download the given months of one year and merge them into the yearly files."""
     sl_vars = MODEL_SINGLE_VARS if model_vars_only else SINGLE_LEVEL_VARS
@@ -222,24 +373,7 @@ def download_era5(year, months, out_dir='data', model_vars_only=False, ds=None, 
     print(f"  merging {len(todo)} month(s) into the yearly files ...", flush=True)
     sl = xr.open_mfdataset(single_monthly,   combine='by_coords', chunks={'time': 168})
     pl = xr.open_mfdataset(pressure_monthly, combine='by_coords', chunks={'time': 168})
-    # derived variables, where their ingredients were downloaded
-    if {'zero_degree_level', 'cloud_base_height'} <= set(sl.data_vars):
-        sl['wcd'] = sl['zero_degree_level'] - sl['cloud_base_height']          # warm cloud depth [m]
-        sl['wcd'].attrs = {'long_name': 'Warm Cloud Depth (ZDL - CBH)', 'units': 'm'}
-    if {'u_component_of_wind', 'v_component_of_wind'} <= set(pl.data_vars):
-        pl['wind_shear'] = np.sqrt(
-            (pl['u_component_of_wind'].sel(level=500) - pl['u_component_of_wind'].sel(level=1000))**2 +
-            (pl['v_component_of_wind'].sel(level=500) - pl['v_component_of_wind'].sel(level=1000))**2)
-        pl['wind_shear'].attrs = {'long_name': 'Deep-layer wind shear (500-1000 hPa)', 'units': 'm/s'}
-    if {'specific_humidity', 'temperature'} <= set(pl.data_vars):
-        def compute_rh(q, T, p_hpa):     # RH from q and T (ARCO doesn't store RH)
-            e  = q * p_hpa / (0.622 + 0.378 * q)
-            es = 6.112 * np.exp(17.67 * (T - 273.15) / (T - 29.65))
-            return (e / es * 100).clip(0, 100)
-        rh500  = compute_rh(pl['specific_humidity'].sel(level=500),  pl['temperature'].sel(level=500),  500)
-        rh1000 = compute_rh(pl['specific_humidity'].sel(level=1000), pl['temperature'].sel(level=1000), 1000)
-        pl['rh_avg'] = (rh500 + rh1000) / 2.0
-        pl['rh_avg'].attrs = {'long_name': 'Mean relative humidity (500 & 1000 hPa)', 'units': '%'}
+    sl, pl = add_derived(sl), add_derived(pl)      # derived variables, where their ingredients were downloaded
 
     merge_into_yearly(sl, single_path)
     merge_into_yearly(pl, pressure_path)
@@ -259,9 +393,21 @@ if __name__ == "__main__":
                     help='months, 1–12 (default: all; months already in the yearly file are skipped)')
     ap.add_argument('--model-vars-only', action='store_true',
                     help='only the variables train_unet.py uses (much faster)')
+    ap.add_argument('--fill', nargs='+', metavar='VARIABLE', default=None,
+                    help='fill in these variables for months already in the yearly files (see the top of this file)')
     ap.add_argument('--out-dir', default='data')
     args = ap.parse_args()
     months = sorted(set(args.months))
+    fill_sl = fill_pl = []
+    if args.fill:
+        if args.model_vars_only:
+            ap.error('--fill and --model-vars-only cannot be used together')
+        unknown = [v for v in args.fill if v not in SINGLE_LEVEL_VARS + PRESSURE_LEVEL_VARS]
+        if unknown:
+            ap.error(f"unknown variable(s): {', '.join(unknown)}.\nSingle level: {', '.join(SINGLE_LEVEL_VARS)}"
+                     f"\nPressure level: {', '.join(PRESSURE_LEVEL_VARS)}")
+        fill_sl = [v for v in SINGLE_LEVEL_VARS if v in args.fill]
+        fill_pl = [v for v in PRESSURE_LEVEL_VARS if v in args.fill]
 
     # only one copy at a time (two copies would write the same files)
     lock = os.path.join(args.out_dir, '.download_era5.lock')
@@ -274,11 +420,17 @@ if __name__ == "__main__":
     # the plan: what is missing in each yearly file
     plan = {}
     for y in args.years:
-        have = (months_in_file(f'{args.out_dir}/jones_single_level_{y}.nc')
-                & months_in_file(f'{args.out_dir}/jones_pressure_level_{y}.nc'))
-        plan[y] = [m for m in months if m not in have]
+        sp, pp = f'{args.out_dir}/jones_single_level_{y}.nc', f'{args.out_dir}/jones_pressure_level_{y}.nc'
+        if args.fill:
+            (ts, a1), (tp, a2) = months_to_fill(sp, fill_sl, months), months_to_fill(pp, fill_pl, months)
+            plan[y] = sorted((set(ts) | set(tp)) - set(a1) - set(a2))
+        else:
+            have = months_in_file(sp) & months_in_file(pp)
+            plan[y] = [m for m in months if m not in have]
     n = sum(len(v) for v in plan.values())
-    print('ERA5 download' + (' — model variables only' if args.model_vars_only else ' — all variables')
+    what = (' — filling in ' + ', '.join(fill_sl + fill_pl) if args.fill else
+            ' — model variables only' if args.model_vars_only else ' — all variables')
+    print('ERA5 download' + what
           + f"\n  years {args.years[0]}–{args.years[-1]}, months {months}: {n} month(s) to download"
           + f"\n  into {args.out_dir}/jones_single_level_<year>.nc and jones_pressure_level_<year>.nc"
           + "\n  Ctrl+C stops it safely; run the same command again to continue.", flush=True)
@@ -287,8 +439,11 @@ if __name__ == "__main__":
         arco = open_arco() if n else None
         clock = Clock(n)
         for year in args.years:
-            download_era5(year, months, out_dir=args.out_dir, model_vars_only=args.model_vars_only,
-                          ds=arco, clock=clock)
+            if args.fill:
+                fill_year(year, months, fill_sl, fill_pl, out_dir=args.out_dir, ds=arco, clock=clock)
+            else:
+                download_era5(year, months, out_dir=args.out_dir, model_vars_only=args.model_vars_only,
+                              ds=arco, clock=clock)
         print(f"\nAll done in {_dur(time.time() - t_all)}.", flush=True)
     except KeyboardInterrupt:
         for f in PARTS:

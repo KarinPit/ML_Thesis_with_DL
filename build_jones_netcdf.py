@@ -23,6 +23,8 @@ Input files (per year, all in data/):
                                     vertical_velocity at levels 500+1000 hPa
   imerg_hourly_{year}.nc          → precipitation
   wwln_on_era5_grid_{year}.nc     → lightning_count (optional — NaN if absent)
+  burq_vars_{year}.nc             → cp, mu_li, mu_mixr, rh_500_850 (optional — NaN if absent;
+                                    made by download_burq_vars.py, the predictors of Burq et al. 2026)
 
 Output (one file per year):
   data/jones_israel_{year}.nc
@@ -76,6 +78,7 @@ def build_year(year: int, allow_gaps: bool = False) -> xr.Dataset:
     jones_pressure_path = os.path.join(DATA_DIR, f'jones_pressure_level_{year}.nc')
     imerg_path          = os.path.join(DATA_DIR, f'imerg_hourly_{year}.nc')
     lightning_path      = os.path.join(DATA_DIR, f'wwln_on_era5_grid_{year}.nc')
+    burq_path           = os.path.join(DATA_DIR, f'burq_vars_{year}.nc')
 
     # ── Check required files (lightning is optional) ───────────────────────────
     required = [jones_single_path, jones_pressure_path, imerg_path]
@@ -100,7 +103,11 @@ def build_year(year: int, allow_gaps: bool = False) -> xr.Dataset:
     ds_jones_p = xr.open_dataset(jones_pressure_path, chunks={'time': CHUNK})
     ds_imerg   = xr.open_dataset(imerg_path, chunks={'time': CHUNK})
     ds_light   = xr.open_dataset(lightning_path, chunks={'time': CHUNK}) if lightning_available else None
-    sources = [d for d in (ds_jones_s, ds_jones_p, ds_imerg, ds_light) if d is not None]
+    ds_burq    = xr.open_dataset(burq_path, chunks={'time': CHUNK}) if os.path.exists(burq_path) else None
+    if ds_burq is None:
+        print(f"  NOTE {year}: {os.path.basename(burq_path)} not found — cp, mu_li, mu_mixr, rh_500_850 will be NaN "
+              f"(python download_burq_vars.py --years {year})")
+    sources = [d for d in (ds_jones_s, ds_jones_p, ds_imerg, ds_light, ds_burq) if d is not None]
 
     # ── Use Jones single-level grid as reference (ERA5 0.25°) ─────────────────
     times = ds_jones_s.time.values
@@ -136,6 +143,8 @@ def build_year(year: int, allow_gaps: bool = False) -> xr.Dataset:
     ds_imerg   = align(ds_imerg)
     if ds_light is not None:
         ds_light = align(ds_light)
+    if ds_burq is not None:
+        ds_burq = align(ds_burq)                 # months not computed yet stay NaN
 
     # ── Helper: safely extract a variable (returns NaN array if missing) ─────────
     def get_sl(name, alt=None):
@@ -194,6 +203,14 @@ def build_year(year: int, allow_gaps: bool = False) -> xr.Dataset:
     u1000   = get_pl('u_component_of_wind',            1000)
     v500    = get_pl('v_component_of_wind',            500)
     v1000   = get_pl('v_component_of_wind',            1000)
+
+    # ── Burq et al. (2026) predictors (download_burq_vars.py) ────────────────
+    def get_burq(name):
+        return ds_burq[name].astype('float32').data if ds_burq is not None and name in ds_burq else nan_field()
+    cp       = get_burq('cp')
+    mu_li    = get_burq('mu_li')
+    mu_mixr  = get_burq('mu_mixr')
+    rh_mid   = get_burq('rh_500_850')
 
     # ── Precipitation (IMERG) ─────────────────────────────────────────────────
     precip_var = 'precipitation' if 'precipitation' in ds_imerg else list(ds_imerg.data_vars)[0]
@@ -274,6 +291,11 @@ def build_year(year: int, allow_gaps: bool = False) -> xr.Dataset:
         'u1000':                     da(u1000,   'm s-1',   'U wind 1000 hPa'),
         'v500':                      da(v500,    'm s-1',   'V wind 500 hPa'),
         'v1000':                     da(v1000,   'm s-1',   'V wind 1000 hPa'),
+        # ── Burq et al. (2026) predictors ───────────────────────────────────
+        'cp':                        da(cp,      'mm hr-1', 'Convective precipitation (ERA5)'),
+        'mu_li':                     da(mu_li,   'K',       'Most-unstable lifted index (500 hPa)'),
+        'mu_mixr':                   da(mu_mixr, 'g kg-1',  'Mixing ratio of the most-unstable parcel'),
+        'rh_500_850':                da(rh_mid,  '%',       'Mean relative humidity 850-500 hPa'),
         # ── Target ──────────────────────────────────────────────────────────
         'ltg':                       da(ltg,     'count',   'Lightning count (WWLN)'),
     }
