@@ -2016,6 +2016,13 @@ def main():
     elif D.season != 'OND' or D.eval_months or VAL_MODE:
         OUT_DIR = OUT_DIR + ('' if D.season == 'OND' else f'_{D.season}') + (
             f'_eval{season_name(D.eval_months)}' if D.eval_months else '') + ('_val' if VAL_MODE else '')
+    if not args.out and args.pred:
+        # a variant run (e.g. --pred unet_12h_poisson_inburq_ALL_predictions.nc): its own folder, so the main
+        # run's figures are not overwritten
+        m = re.match(r'unet_\d+h_(?:poisson|mse|log_mse)(?:_jonesnorm)?(_.+?)_(?:OND|ALL|M\d+)_predictions',
+                     os.path.basename(args.pred))
+        if m:
+            OUT_DIR = OUT_DIR.replace(os.path.join('figures', 'thesis'), os.path.join('figures', 'thesis' + m.group(1)), 1)
     if VAL_MODE and not os.path.exists(D.pred_path or ''):
         sys.exit(f"{D.pred_path} not found — run train_unet.py once more (with the same options): it now also "
                  f"saves the validation-year predictions. No retraining needed.")

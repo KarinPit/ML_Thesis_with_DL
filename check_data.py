@@ -10,6 +10,8 @@ It checks, for every month of every year (--months 10 11 12: Oct–Dec only, as 
   2. The merged hourly file: hours with IMERG exactly 0 over the whole grid, hours with no WWLLN
      data, and days where WWLLN has no lightning at all in the domain.
   3. Which IMERG regridding each year used, and whether the per-year files come from the current code.
+  3b. The extra inputs (Burq et al. 2026: cp, mu_li, mu_mixr, rh_500_850; cloud-top temperature: tb_mean,
+      tb_min, cold_frac): hours without data per year and value ranges, values outside plausible limits.
   4. If the ILDN files are in data/: days where ILDN sees many strokes around Israel but WWLLN none
      (that is how a WWLLN gap shows up, e.g. the second half of December 2023).
 
@@ -194,6 +196,42 @@ if os.path.exists(hp):
     ww_box = bb.sum(['lat', 'lon'], min_count=1).to_series().resample('D').sum(min_count=1)
 else:
     print(f"  {hp} not found")
+
+# ── 3b. Extra inputs: Burq et al. (2026) and cloud-top temperature ───────────────
+EXTRA = {   # variable: (lowest, highest plausible value)
+    'cp': (0, 200), 'mu_li': (-30, 60), 'mu_mixr': (0, 35), 'rh_500_850': (0, 100),
+    'tb_mean': (150, 340), 'tb_min': (150, 340), 'cold_frac': (0, 1)}
+head(f"3b. Extra inputs in the merged file ({MLAB}, 30–43°N 10–39°E): hours without data, value ranges")
+if os.path.exists(hp):
+    have = [v for v in EXTRA if v in ds]
+    if not have:
+        print("  none in the file yet (download_burq_vars.py / download_mergir.py, then build_jones_netcdf.py)")
+    for v in have:
+        lo, hi = EXTRA[v]
+        rows = []
+        for y in sorted(set(ds.time.dt.year.values)):
+            a = ds[v].sel(time=str(y)).isel(lat=np.where(lat_m)[0], lon=np.where(lon_m)[0]).values
+            empty = np.isnan(a).all(axis=(1, 2))
+            if empty.all():
+                rows.append({'year': y, 'hours_without_data': int(empty.size), 'note': 'not downloaded'})
+                continue
+            out = int(((a < lo) | (a > hi)).sum())
+            sub = a[::6]
+            rows.append({'year': y, 'hours_without_data': int(empty.sum()),
+                         'NaN_cells_%': round(100 * float(np.isnan(a[~empty]).mean()), 2),
+                         'min': float(np.nanmin(a)), 'p1': float(np.nanpercentile(sub, 1)),
+                         'mean': float(np.nanmean(a)), 'p99': float(np.nanpercentile(sub, 99)),
+                         'max': float(np.nanmax(a)), f'outside {lo}–{hi}': out, 'note': ''})
+            tt = pd.DatetimeIndex(ds.time.sel(time=str(y)).values)
+            for t in tt[empty].normalize().unique():
+                flag(t, v, f'{v} missing for some hours (the other years have it)')
+            if out:
+                bad = ((a < lo) | (a > hi)).any(axis=(1, 2))
+                for t in tt[bad].normalize().unique():
+                    flag(t, v, f'{v} outside the plausible range {lo}–{hi}')
+        tab = pd.DataFrame(rows).set_index('year')
+        print(f"\n  {v} [{ds[v].attrs.get('units', '')}]  {ds[v].attrs.get('long_name', '')}")
+        print(tab.round(2).fillna('').to_string())
 
 # ── 4. WWLLN vs ILDN around Israel ──────────────────────────────────────────────
 head("4. WWLLN vs ILDN in the Israel box (days where ILDN sees ≥ 300 strokes)")

@@ -57,6 +57,14 @@ N_TRAIN_YEARS = None           # None = all training years; N = only the last N 
 
 SEED       = 13                # random seed (other seeds: --seed 14 …)
 
+INPUTS     = 'ours'            # which inputs the model sees (--inputs):
+                               #   'ours'      = the 8 inputs used so far (IMERG rain, CAPE, K index, Total Totals,
+                               #                 cloud ice at 500 hPa, total column cloud ice and liquid, land-sea mask)
+                               #   'burq'      = the 5 of Burq et al. (2026): ERA5 convective precipitation, most-unstable
+                               #                 lifted index, most-unstable mixing ratio, mean RH 850–500 hPa, land-sea mask
+                               #                 (download_burq_vars.py, then build_jones_netcdf.py)
+                               #   'ours+burq' = our 8 plus Burq's 4 new ones (12 inputs)
+
 NORM       = 'all'             # how inputs are standardised (z-score):
                                #   'all'   = one mean and std per input, over all months of the training years:
                                #             the model sees actual levels (July CAPE high, January CAPE low)
@@ -83,6 +91,8 @@ _ap.add_argument('--seed', type=int, help='SEED: random seed')
 _ap.add_argument('--norm', choices=['all', 'month'], help="NORM: 'all' (one mean/std) or 'month' (per calendar month)")
 _ap.add_argument('--months', type=int, nargs='+', help='ACTIVE_MONTHS, e.g. --months 10 11 12 (the Oct–Dec run)')
 _ap.add_argument('--retrain', action='store_true', help='RETRAIN = True')
+_ap.add_argument('--inputs', choices=['ours', 'burq', 'ours+burq'],
+                 help="INPUTS: 'ours' (the 8 so far), 'burq' (Burq et al. 2026), 'ours+burq' (all 12)")
 _ap.add_argument('--show-test', action='store_true', help='also print the test-year scores (only for the final model)')
 _args, _ = _ap.parse_known_args()
 if _args.lags:
@@ -97,6 +107,8 @@ if _args.norm:
     NORM = _args.norm
 if _args.retrain:
     RETRAIN = True
+if _args.inputs:
+    INPUTS = _args.inputs
 SHOW_TEST = bool(_args.show_test)
 if _args.months:
     ACTIVE_MONTHS = sorted(set(_args.months))
@@ -106,10 +118,11 @@ SEASON     = ('OND' if ACTIVE_MONTHS == [10, 11, 12] else 'ALL' if ACTIVE_MONTHS
               else 'M' + ''.join([f'{m:02d}' for m in ACTIVE_MONTHS]))
 SEASON_TAG = '' if SEASON == 'OND' else f'_{SEASON}'          # in checkpoint names (Oct–Dec names unchanged)
 CACHE_SEASON = 'ALL' if TEST_MONTHS == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] else SEASON   # training + test months
-PREP_PATH  = f'{DATA_DIR}/jones_israel_{AGG_HOURS}h_{CACHE_SEASON}.nc'  # cached aggregated file (one per window length)
+INPUT_TAG  = {'ours': '', 'burq': '_inburq', 'ours+burq': '_inoursburq'}[INPUTS]   # '' keeps the old file names
+PREP_PATH  = f'{DATA_DIR}/jones_israel_{AGG_HOURS}h_{CACHE_SEASON}{INPUT_TAG}.nc'  # cached aggregated file (one per window length and input set)
 
-# '' for the main run; e.g. '_lags3', '_lags3ctrl', '_train4y', '_seed14', '_lags3_seed14'
-RUN_TAG    = ((f'_lags{N_LAGS}' if N_LAGS > 1 else '') + ('ctrl' if N_LAGS > 1 and LAG_CONTROL else '')
+# '' for the main run; e.g. '_lags3', '_lags3ctrl', '_train4y', '_seed14', '_lags3_seed14', '_inburq'
+RUN_TAG    = (INPUT_TAG + (f'_lags{N_LAGS}' if N_LAGS > 1 else '') + ('ctrl' if N_LAGS > 1 and LAG_CONTROL else '')
               + (f'_train{N_TRAIN_YEARS}y' if N_TRAIN_YEARS else '') + (f'_seed{SEED}' if SEED != 13 else '')
               + (f'_norm{NORM}' if NORM != 'all' else ''))
 RUN_NAME   = f'{AGG_HOURS}h_{LOSS}' + ('_jonesnorm' if LOSS == 'mse' and MSE_UNNORM == 'jones' else '') + RUN_TAG
@@ -135,13 +148,18 @@ TEST_YEARS    = [2024]         # the final exam: its scores are not printed (--s
 # (like 2025, no IMERG for Oct–Dec) are skipped automatically. [] = none.
 EXTRA_PRED_YEARS = [2023]
 
-feature_name = ['precipitation', 'total_totals_index', 'ciwc500',
+OUR_INPUTS   = ['precipitation', 'total_totals_index', 'ciwc500',
                 'total_column_cloud_ice_water', 'cape', 'k_index',
                 'total_column_cloud_liquid_water', 'lsm']
+BURQ_INPUTS  = ['cp', 'mu_li', 'mu_mixr', 'rh_500_850', 'lsm']
+feature_name = (OUR_INPUTS if INPUTS == 'ours' else BURQ_INPUTS if INPUTS == 'burq'
+                else OUR_INPUTS + ['cp', 'mu_li', 'mu_mixr', 'rh_500_850'])
 output_name  = ['ltg']
 
+# skewed inputs (mostly near 0, a few very large values) get log(1 + x); only those among the inputs are used
 LOG_FEATURES = ['cape', 'precipitation', 'total_column_cloud_ice_water',
-                'ciwc500', 'total_column_cloud_liquid_water']
+                'ciwc500', 'total_column_cloud_liquid_water', 'cp']
+LOG_USED     = [v for v in LOG_FEATURES if v in feature_name]
 LOG_TARGET   = (LOSS == 'log_mse')     # 'poisson' and 'mse' work on raw counts
 WCD_MIN      = -2000.0
 
@@ -219,7 +237,10 @@ def build_aggregated():
     ds = xr.open_dataset(DATA_PATH)
     lat_mask = (ds.lat >= LAT_MIN) & (ds.lat <= LAT_MAX)
     lon_mask = (ds.lon >= LON_MIN) & (ds.lon <= LON_MAX)
-    ds = ds.isel(lat=lat_mask.values, lon=lon_mask.values)[feature_name + output_name]
+    # the windows kept are decided on all candidate inputs that are in the file (ours and Burq's), not only on
+    # this run's, so every input set (--inputs) uses exactly the same windows and their scores are comparable
+    check_extra = [v for v in OUR_INPUTS + BURQ_INPUTS if v in ds and v not in feature_name]
+    ds = ds.isel(lat=lat_mask.values, lon=lon_mask.values)[feature_name + output_name + check_extra]
 
     parts = []
     for yr in np.unique(ds.time.dt.year.values):
@@ -239,7 +260,7 @@ def build_aggregated():
 
         # An hour is valid only if every variable has data somewhere in the domain
         # (wcd excluded: it is legitimately NaN where there is no cloud, and was filled above).
-        check_vars = [v for v in feature_name + output_name if v != 'wcd']
+        check_vars = [v for v in feature_name + output_name + check_extra if v != 'wcd']
         hour_ok = xr.concat([d[v].notnull().any(['lat', 'lon']) for v in check_vars], dim='v').all('v')
 
         rs     = f'{AGG_HOURS}h'
@@ -313,7 +334,7 @@ obs_counts_test = ds['ltg'].isel(time=idx_test)
 
 # ── 3. Transforms + normalisation ──────────────────────────────────────────────
 ds_model = ds.copy()
-for v in LOG_FEATURES:
+for v in LOG_USED:
     ds_model[v] = np.log1p(ds_model[v].clip(min=0))
 if LOG_TARGET:
     ds_model['ltg'] = np.log1p(ds_model['ltg'].clip(min=0))
@@ -474,7 +495,7 @@ except (OSError, TypeError):
     _model_md5 = 'unknown'
 run_meta = {'train_years': TRAIN_YEARS, 'val_years': list(VAL_YEARS), 'test_years': list(TEST_YEARS),
             'excluded_years': list(EXCLUDE_YEARS), 'features': list(feature_name), 'loss': LOSS,
-            'log_features': list(LOG_FEATURES), 'agg_hours': AGG_HOURS, 'months': list(ACTIVE_MONTHS),
+            'log_features': list(LOG_USED), 'agg_hours': AGG_HOURS, 'months': list(ACTIVE_MONTHS),
             'test_months': list(TEST_MONTHS), 'norm': NORM, 'n_lags': N_LAGS, 'lag_control': bool(LAG_CONTROL),
             'hyperparams': {'seed': SEED, 'batch_size': BATCH_SIZE, 'max_epochs': EPOCHS, 'patience': PATIENCE,
                             'lr': LR, 'grad_clip': GRAD_CLIP},
@@ -584,7 +605,7 @@ def save_predictions(path, pred, pred_raw, obs, extra_attrs=None):
         'train_years': json.dumps(TRAIN_YEARS), 'features': json.dumps(list(feature_name)),
         'ckpt_trained_at': str(run_meta.get('trained_at')),
         # full configuration, so the figure scripts can label the run and keep different set-ups apart
-        'run_name': RUN_NAME, 'log_features': json.dumps(list(LOG_FEATURES)), 'months': json.dumps(ACTIVE_MONTHS),
+        'run_name': RUN_NAME, 'log_features': json.dumps(list(LOG_USED)), 'months': json.dumps(ACTIVE_MONTHS),
         'test_months': json.dumps(TEST_MONTHS), 'norm': NORM,
         'domain': json.dumps([LAT_MIN, LAT_MAX, LON_MIN, LON_MAX]), 'wcd_min': WCD_MIN,
         'fss_threshold': FSS_THRESHOLD, 'fss_window': FSS_WINDOW,
