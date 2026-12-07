@@ -19,6 +19,12 @@ Only the domain is downloaded: the full files are ~40 MB each (one per hour, 4.3
 script asks NASA's OPeNDAP server for the domain only (~1.2 MB per hour). One image per hour is used (the
 one at the full hour; the file also has one at half past).
 
+Two OPeNDAP servers have the data (--server):
+  cloud (default)  NASA's "OPeNDAP in the Cloud", opendap.earthdata.nasa.gov — where NASA is moving its
+                   OPeNDAP service (DAP4 requests, answers in netCDF-4)
+  old              the GES DISC server disc2.gesdisc.eosdis.nasa.gov, which NASA is retiring; from EC2 it
+                   often did not answer (December 2026)
+
 Usage (run it in the terminal; it prints what it is doing as it goes):
     python download_mergir.py --test                  # one hour only: checks the login and the data, writes nothing
     python download_mergir.py                         # 2013–2024, all months
@@ -46,7 +52,11 @@ import xarray as xr
 
 import download_jones_era5 as E          # yearly-file merge, month check and progress helpers
 
-BASE = 'https://disc2.gesdisc.eosdis.nasa.gov/opendap/MERGED_IR/GPM_MERGIR.1'
+SERVERS = {
+    'old':   'https://disc2.gesdisc.eosdis.nasa.gov/opendap/MERGED_IR/GPM_MERGIR.1',
+    'cloud': 'https://opendap.earthdata.nasa.gov/collections/C1432254058-GES_DISC/granules',
+}
+SERVER = 'cloud'                         # --server
 COLD = 235.0                             # K: deep-convection threshold
 LAT_LO, LAT_HI = 29.75, 43.25            # cell centres (0.25°, the ERA5 grid)
 LON_LO, LON_HI = 9.75, 39.25
@@ -84,10 +94,21 @@ class _Session(requests.Session):
 
 def granule_url(t):
     t = pd.Timestamp(t)
-    return f"{BASE}/{t:%Y}/{t.dayofyear:03d}/merg_{t:%Y%m%d%H}_4km-pixel.nc4"
+    if SERVER == 'old':
+        return f"{SERVERS['old']}/{t:%Y}/{t.dayofyear:03d}/merg_{t:%Y%m%d%H}_4km-pixel.nc4"
+    return f"{SERVERS['cloud']}/GPM_MERGIR.1%3Amerg_{t:%Y%m%d%H}_4km-pixel.nc4"
+
+
+def constraint(variables):
+    """OPeNDAP request for some variables: [(name, [(start, stop), ...]), ...] (stop included).
+    old server: DAP2 (Tb[0:0][1:5],lat[1:5]); cloud server: DAP4 (/Tb[0:1:0][1:1:5];/lat[1:1:5])."""
+    if SERVER == 'old':
+        return ','.join(n + ''.join(f'[{a}:{b}]' for a, b in r) for n, r in variables)
+    return ';'.join('/' + n + ''.join(f'[{a}:1:{b}]' for a, b in r) for n, r in variables)
 
 
 _local = threading.local()
+_NC4_LOCK = threading.Lock()
 
 
 def _session():
@@ -99,16 +120,25 @@ def _session():
 
 
 def _open_bytes(content):
-    if content[:3] == b'CDF':
+    if content[:3] == b'CDF':                          # netCDF-3 (old server)
         return xr.open_dataset(io.BytesIO(content), engine='scipy')
-    if content[:4] == b'\x89HDF':
-        return xr.open_dataset(io.BytesIO(content), engine='h5netcdf')
+    if content[:4] == b'\x89HDF':                      # netCDF-4 (cloud server): via a temporary file
+        import tempfile
+        fd, path = tempfile.mkstemp(suffix='.nc4')
+        try:
+            with os.fdopen(fd, 'wb') as fh:
+                fh.write(content)
+            with _NC4_LOCK:                              # the netCDF/HDF5 library is not thread-safe: one at a time
+                with xr.open_dataset(path, engine='netcdf4') as d:
+                    return d.load()
+        finally:
+            os.remove(path)
     raise ServerError('the answer is not a netCDF file (first bytes: %r)' % content[:60])
 
 
 def fetch(url, constraint):
     """GET one OPeNDAP subset as netCDF. Returns an xr.Dataset, or None if the file does not exist (404)."""
-    full = f"{url}.nc?{constraint}"
+    full = f"{url}.nc?{constraint}" if SERVER == 'old' else f"{url}.dap.nc4?dap4.ce={constraint}"
     r = _session().get(full, timeout=120)
     if r.status_code == 404:
         return None
@@ -123,7 +153,7 @@ def fetch(url, constraint):
 
 def subset_indices(sample_time):
     """Rows/columns of the 4-km grid that cover the domain (+ half a 0.25° cell), from the server's lat/lon."""
-    ds = fetch(granule_url(sample_time), 'lat,lon')
+    ds = fetch(granule_url(sample_time), constraint([('lat', []), ('lon', [])]))
     if ds is None:
         raise ServerError(f"no file for {sample_time} to read the grid from")
     lat, lon = ds['lat'].values, ds['lon'].values
@@ -165,7 +195,8 @@ def to_cells(tb, lat, lon):
 def one_hour(t, rows, cols):
     """Fields of one hour, or None if the file does not exist."""
     (y0, y1), (x0, x1) = rows, cols
-    ds = fetch(granule_url(t), f"Tb[0:0][{y0}:{y1}][{x0}:{x1}],lat[{y0}:{y1}],lon[{x0}:{x1}]")
+    ds = fetch(granule_url(t), constraint([('Tb', [(0, 0), (y0, y1), (x0, x1)]), ('lat', [(y0, y1)]),
+                                           ('lon', [(x0, x1)])]))
     if ds is None:
         return None
     tb = ds['Tb'].values[0].astype('float64')          # xarray applies _FillValue / scale_factor
@@ -252,7 +283,7 @@ def test(grid):
     t0 = time.time()
     r = one_hour(t, *grid)
     if r is None:
-        sys.exit("  the file for this hour does not exist (HTTP 404) — check BASE in this script")
+        sys.exit("  the file for this hour does not exist (HTTP 404) — check SERVERS in this script")
     print(f"  answered in {time.time() - t0:.1f} s", flush=True)
     for v, a in r.items():
         print(f"  {v:10s} {np.isfinite(a).mean():6.1%} of cells with data, "
@@ -268,11 +299,16 @@ def main():
     ap.add_argument('--months', type=int, nargs='+', default=list(range(1, 13)), help='months (default all)')
     ap.add_argument('--out-dir', default='data')
     ap.add_argument('--test', action='store_true', help='download one hour and print what it got; write nothing')
+    ap.add_argument('--server', choices=['cloud', 'old'], default='cloud',
+                    help="OPeNDAP server: 'cloud' (opendap.earthdata.nasa.gov, default) or 'old' (disc2.gesdisc)")
     args = ap.parse_args()
     months = sorted(set(args.months))
     warnings.filterwarnings('ignore', message='The specified chunks separate the stored chunks')
 
-    print("GPM_MERGIR cloud-top brightness temperature (NASA GES DISC, OPeNDAP)", flush=True)
+    global SERVER
+    SERVER = args.server
+    print(f"GPM_MERGIR cloud-top brightness temperature (NASA OPeNDAP, {SERVER} server: "
+          f"{SERVERS[SERVER].split('/')[2]})", flush=True)
     try:
         grid = subset_indices(pd.Timestamp(args.years[0], months[0], 1))
     except (ServerError, requests.RequestException) as e:
