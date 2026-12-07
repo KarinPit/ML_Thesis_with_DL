@@ -142,13 +142,26 @@ def fetch(url, constraint):
     r = _session().get(full, timeout=120)
     if r.status_code == 404:
         return None
-    if r.status_code in (401, 403) or 'text/html' in r.headers.get('Content-Type', ''):
-        raise ServerError(f"login failed (HTTP {r.status_code}) for {full}\nCheck ~/.netrc (machine "
-                          f"urs.earthdata.nasa.gov) and that 'NASA GESDISC DATA ARCHIVE' is approved in your "
-                          f"Earthdata profile — the same as for IMERG.")
+    login = (f"Check ~/.netrc (machine urs.earthdata.nasa.gov) and that 'NASA GESDISC DATA ARCHIVE' is approved "
+             f"in your Earthdata profile — the same as for IMERG.")
+    if r.status_code in (401, 403):
+        raise ServerError(f"login refused (HTTP {r.status_code}) for {full}\n{login}")
+    if r.status_code >= 500:
+        raise ServerError(f"the server had an internal error (HTTP {r.status_code}) for {full}\n"
+                          f"This is on NASA's side and usually passes (the cloud OPeNDAP server sometimes fails "
+                          f"under load); the login is fine.\n{_text(r)}")
     if r.status_code != 200:
-        raise ServerError(f"HTTP {r.status_code} for {full}\n{r.text[:300]}")
+        raise ServerError(f"HTTP {r.status_code} for {full}\n{_text(r)}")
+    if 'text/html' in r.headers.get('Content-Type', ''):     # 200 but a web page: the Earthdata login page
+        raise ServerError(f"got a web page instead of data (the login page?) for {full}\n{login}")
     return _open_bytes(r.content)
+
+
+def _text(r):
+    """The first lines of an error answer, without HTML tags."""
+    import re
+    t = re.sub(r'<[^>]+>', ' ', r.text or '')
+    return ' '.join(t.split())[:300]
 
 
 def subset_indices(sample_time):
