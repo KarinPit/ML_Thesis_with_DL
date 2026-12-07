@@ -31,6 +31,7 @@ Only one copy can run at a time.
 """
 import io
 import os
+import socket
 import sys
 import time
 import threading
@@ -40,6 +41,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pandas as pd
 import requests
+import urllib3.util.connection as _urllib3_conn
 import xarray as xr
 
 import download_jones_era5 as E          # yearly-file merge, month check and progress helpers
@@ -62,6 +64,24 @@ class ServerError(RuntimeError):
     pass
 
 
+# Two fixes for the connection to NASA (both found with the check on EC2, December 2026):
+#  - IPv4 only: disc2.gesdisc.eosdis.nasa.gov also has an IPv6 address, which this machine cannot reach
+#    ("Network is unreachable").
+#  - https only: after the Earthdata login, urs.earthdata.nasa.gov sends the request back to
+#    http://disc2.../data-redirect (plain http, port 80), which the server then moves to https anyway.
+#    Port 80 sometimes did not answer ("Read timed out ... port=80"), so redirects to http:// on a nasa.gov
+#    server are followed as https:// directly.
+_urllib3_conn.allowed_gai_family = lambda: socket.AF_INET
+
+
+class _Session(requests.Session):
+    def get_redirect_target(self, resp):
+        loc = super().get_redirect_target(resp)
+        if loc and loc.startswith('http://') and loc[7:].split('/', 1)[0].endswith('.nasa.gov'):
+            loc = 'https://' + loc[7:]
+        return loc
+
+
 def granule_url(t):
     t = pd.Timestamp(t)
     return f"{BASE}/{t:%Y}/{t.dayofyear:03d}/merg_{t:%Y%m%d%H}_4km-pixel.nc4"
@@ -74,7 +94,7 @@ def _session():
     """One requests session per thread. The Earthdata login comes from ~/.netrc (as for IMERG): the server
     sends the request to urs.earthdata.nasa.gov, which reads the user name and password from ~/.netrc."""
     if not hasattr(_local, 's'):
-        _local.s = requests.Session()
+        _local.s = _Session()
     return _local.s
 
 
