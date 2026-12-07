@@ -393,7 +393,27 @@ print(f"  ds = xr.open_mfdataset('data/jones_israel_*.nc', chunks={{'time': 24}}
 ALL_YEARS_PATH = os.path.join(DATA_DIR, 'jones_israel_all_years.nc')
 print(f"\nCombining {len(saved)} yearly files → {ALL_YEARS_PATH} ...")
 
-ds_all = xr.open_mfdataset(sorted(saved), combine='by_coords', chunks={'time': CHUNK})
+# Each year file is opened lazily and the years are put one after another in time. A year file made before
+# some variables existed (e.g. 2025 without the Burq variables) gets those variables as NaN (lazily, chunk by
+# chunk). xr.open_mfdataset(combine='by_coords') would instead merge the two groups of years and compare their
+# values everywhere, which needs memory for all years at once (the process was "Killed").
+parts = [xr.open_dataset(p, chunks={'time': CHUNK}) for p in sorted(saved)]
+all_vars = list(dict.fromkeys(v for d in parts for v in d.data_vars))
+for path, d in zip(sorted(saved), parts):
+    if not (np.array_equal(d['lat'].values, parts[0]['lat'].values)
+            and np.array_equal(d['lon'].values, parts[0]['lon'].values)):
+        raise RuntimeError(f"{path} is on a different lat/lon grid than {sorted(saved)[0]} — rebuild it")
+    missing = [v for v in all_vars if v not in d]
+    for v in missing:
+        tmpl = next(q[v] for q in parts if v in q)
+        d[v] = xr.DataArray(darr.full((d.sizes['time'], d.sizes['lat'], d.sizes['lon']), np.nan, dtype='float32',
+                                      chunks=(CHUNK, d.sizes['lat'], d.sizes['lon'])),
+                            dims=('time', 'lat', 'lon'), attrs=tmpl.attrs)
+    if missing:
+        print(f"  {os.path.basename(path)}: no {', '.join(missing)} in this year's file — NaN there "
+              f"(rebuild the year with --years ... --overwrite to add them)")
+ds_all = xr.concat([d[all_vars] for d in parts], dim='time', data_vars='all', coords='minimal',
+                   compat='override', join='override')
 ds_all.attrs['description'] = 'Jones et al. CPLRSTW features + lightning target, all years combined'
 ds_all.attrs['years']       = f"{ALL_YEARS[0]}–{ALL_YEARS[-1]}"
 for y in sorted(set(ds_all.time.dt.year.values)):
@@ -406,5 +426,7 @@ tmp = ALL_YEARS_PATH + '.tmp'
 with ProgressBar(dt=5):
     ds_all.to_netcdf(tmp, encoding=encoding_for(ds_all))
 ds_all.close()
+for d in parts:
+    d.close()
 os.replace(tmp, ALL_YEARS_PATH)
 print(f"Saved: {ALL_YEARS_PATH}")
