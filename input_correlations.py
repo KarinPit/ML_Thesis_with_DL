@@ -76,6 +76,10 @@ NICE = {
     'rh': 'Relative humidity 500–1000 hPa', 'shear': 'Wind shear 500–1000 hPa',
     'surface_pressure': 'Surface pressure', 'cloud_base_height': 'Cloud base height',
     'zero_degree_level': 'Freezing-level height', 'wcd': 'Warm cloud depth',
+    'cp': 'Convective precipitation (ERA5)', 'mu_li': 'Most-unstable lifted index',
+    'mu_mixr': 'Most-unstable mixing ratio', 'rh_500_850': 'Relative humidity 850–500 hPa',
+    'tb_mean': 'Cloud-top temperature, mean (IR)', 'tb_min': 'Coldest cloud top (IR)',
+    'cold_frac': 'Share of cloud tops < 235 K (IR)',
     REF: 'CAPE × P (reference)',
 }
 
@@ -367,13 +371,18 @@ def main():
     ap.add_argument('--points', type=int, default=None,
                     help='cell-windows sampled per season and year (default 150,000; --errors 400,000)')
     ap.add_argument('--seed', type=int, default=0)
+    ap.add_argument('--inputs', choices=['ours', 'burq', 'ours+burq', 'ours+burq+ir'],
+                    help="which train_unet.py run (--inputs there): its inputs are shown in bold, and --errors uses "
+                         "its validation predictions (default: the setting in train_unet.py)")
     args = ap.parse_args()
-    cfg = read_train_config(TRAIN_SCRIPT)
+    cfg = read_train_config(TRAIN_SCRIPT, {'INPUTS': args.inputs} if args.inputs else None)
     agg = int(cfg.get('AGG_HOURS', 12))
     data_dir = cfg.get('DATA_DIR') or os.path.join(HERE, 'data')
+    tag = cfg.get('INPUT_TAG', '') if args.errors else ''     # the mistakes of which model
     name = 'errors' if args.errors else 'inputs'
-    csv_path = os.path.join(data_dir, f'spearman_{name}_{agg}h.csv')
-    fig_path = os.path.join(HERE, 'figures', 'inputs', f"spearman{'_errors' if args.errors else ''}_{agg}h.png")
+    csv_path = os.path.join(data_dir, f'spearman_{name}_{agg}h{tag}.csv')
+    fig_path = os.path.join(HERE, 'figures', 'inputs', f"spearman{'_errors' if args.errors else ''}_{agg}h{tag}.png")
+    print(f"U-Net inputs: {cfg.get('INPUTS', 'ours')} ({len(cfg.get('feature_name', []))})", flush=True)
     if args.replot:
         tab = pd.read_csv(csv_path)
     else:
@@ -384,7 +393,7 @@ def main():
     if args.errors:
         train_csv = os.path.join(data_dir, f'spearman_inputs_{agg}h.csv')
         print_table(tab, 'with mistakes', pd.read_csv(train_csv) if os.path.exists(train_csv) else None)
-        plot(tab, fig_path, 'Which variables know something the U-Net misses?',
+        plot(tab, fig_path, f"Which variables know something the U-Net ({cfg.get('INPUTS', 'ours')} inputs) misses?",
              '0 = nothing new beyond the U-Net forecast   ·   bold = model input now   ·   error bars = single years',
              f'partial rank correlation with lightning (≥ 1 stroke per {agg} h)   (validation years {years})')
     else:

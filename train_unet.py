@@ -64,6 +64,9 @@ INPUTS     = 'ours'            # which inputs the model sees (--inputs):
                                #                 lifted index, most-unstable mixing ratio, mean RH 850–500 hPa, land-sea mask
                                #                 (download_burq_vars.py, then build_jones_netcdf.py)
                                #   'ours+burq' = our 8 plus Burq's 4 new ones (12 inputs)
+                               #   'ours+burq+ir' = those 12 plus 3 from the satellite infrared (GPM_MERGIR,
+                               #                 download_mergir.py): mean and coldest cloud-top temperature,
+                               #                 share of cloud tops colder than 235 K (15 inputs)
 
 NORM       = 'all'             # how inputs are standardised (z-score):
                                #   'all'   = one mean and std per input, over all months of the training years:
@@ -91,8 +94,9 @@ _ap.add_argument('--seed', type=int, help='SEED: random seed')
 _ap.add_argument('--norm', choices=['all', 'month'], help="NORM: 'all' (one mean/std) or 'month' (per calendar month)")
 _ap.add_argument('--months', type=int, nargs='+', help='ACTIVE_MONTHS, e.g. --months 10 11 12 (the Oct–Dec run)')
 _ap.add_argument('--retrain', action='store_true', help='RETRAIN = True')
-_ap.add_argument('--inputs', choices=['ours', 'burq', 'ours+burq'],
-                 help="INPUTS: 'ours' (the 8 so far), 'burq' (Burq et al. 2026), 'ours+burq' (all 12)")
+_ap.add_argument('--inputs', choices=['ours', 'burq', 'ours+burq', 'ours+burq+ir'],
+                 help="INPUTS: 'ours' (the 8 so far), 'burq' (Burq et al. 2026), 'ours+burq' (12), "
+                      "'ours+burq+ir' (12 + cloud-top temperature, 15)")
 _ap.add_argument('--show-test', action='store_true', help='also print the test-year scores (only for the final model)')
 _args, _ = _ap.parse_known_args()
 if _args.lags:
@@ -118,7 +122,8 @@ SEASON     = ('OND' if ACTIVE_MONTHS == [10, 11, 12] else 'ALL' if ACTIVE_MONTHS
               else 'M' + ''.join([f'{m:02d}' for m in ACTIVE_MONTHS]))
 SEASON_TAG = '' if SEASON == 'OND' else f'_{SEASON}'          # in checkpoint names (Oct–Dec names unchanged)
 CACHE_SEASON = 'ALL' if TEST_MONTHS == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] else SEASON   # training + test months
-INPUT_TAG  = {'ours': '', 'burq': '_inburq', 'ours+burq': '_inoursburq'}[INPUTS]   # '' keeps the old file names
+INPUT_TAG  = {'ours': '', 'burq': '_inburq', 'ours+burq': '_inoursburq',
+              'ours+burq+ir': '_inoursburqir'}[INPUTS]                            # '' keeps the old file names
 PREP_PATH  = f'{DATA_DIR}/jones_israel_{AGG_HOURS}h_{CACHE_SEASON}{INPUT_TAG}.nc'  # cached aggregated file (one per window length and input set)
 
 # '' for the main run; e.g. '_lags3', '_lags3ctrl', '_train4y', '_seed14', '_lags3_seed14', '_inburq'
@@ -152,8 +157,10 @@ OUR_INPUTS   = ['precipitation', 'total_totals_index', 'ciwc500',
                 'total_column_cloud_ice_water', 'cape', 'k_index',
                 'total_column_cloud_liquid_water', 'lsm']
 BURQ_INPUTS  = ['cp', 'mu_li', 'mu_mixr', 'rh_500_850', 'lsm']
+IR_INPUTS    = ['tb_mean', 'tb_min', 'cold_frac']
 feature_name = (OUR_INPUTS if INPUTS == 'ours' else BURQ_INPUTS if INPUTS == 'burq'
-                else OUR_INPUTS + ['cp', 'mu_li', 'mu_mixr', 'rh_500_850'])
+                else OUR_INPUTS + ['cp', 'mu_li', 'mu_mixr', 'rh_500_850'] if INPUTS == 'ours+burq'
+                else OUR_INPUTS + ['cp', 'mu_li', 'mu_mixr', 'rh_500_850'] + IR_INPUTS)
 output_name  = ['ltg']
 
 # skewed inputs (mostly near 0, a few very large values) get log(1 + x); only those among the inputs are used
@@ -237,9 +244,11 @@ def build_aggregated():
     ds = xr.open_dataset(DATA_PATH)
     lat_mask = (ds.lat >= LAT_MIN) & (ds.lat <= LAT_MAX)
     lon_mask = (ds.lon >= LON_MIN) & (ds.lon <= LON_MAX)
-    # the windows kept are decided on all candidate inputs that are in the file (ours and Burq's), not only on
-    # this run's, so every input set (--inputs) uses exactly the same windows and their scores are comparable
-    check_extra = [v for v in OUR_INPUTS + BURQ_INPUTS if v in ds and v not in feature_name]
+    # the windows kept are decided on all candidate inputs that are in the file (ours, Burq's, cloud-top), not
+    # only on this run's, so every input set (--inputs) uses exactly the same windows and their scores are
+    # comparable. A candidate that is missing for a whole year (e.g. not downloaded) is left out of the check
+    # for that year, so it cannot remove a year from the other input sets.
+    check_extra = [v for v in OUR_INPUTS + BURQ_INPUTS + IR_INPUTS if v in ds and v not in feature_name]
     ds = ds.isel(lat=lat_mask.values, lon=lon_mask.values)[feature_name + output_name + check_extra]
 
     parts = []
@@ -260,8 +269,11 @@ def build_aggregated():
 
         # An hour is valid only if every variable has data somewhere in the domain
         # (wcd excluded: it is legitimately NaN where there is no cloud, and was filled above).
-        check_vars = [v for v in feature_name + output_name + check_extra if v != 'wcd']
-        hour_ok = xr.concat([d[v].notnull().any(['lat', 'lon']) for v in check_vars], dim='v').all('v')
+        has = {v: d[v].notnull().any(['lat', 'lon']) for v in feature_name + output_name + check_extra if v != 'wcd'}
+        for v in [v for v in check_extra if not bool(has[v].any())]:
+            print(f"  NOTE {yr}: '{v}' has no data this year — not used to choose windows", flush=True)
+            del has[v]
+        hour_ok = xr.concat(list(has.values()), dim='v').all('v')
 
         rs     = f'{AGG_HOURS}h'
         X      = d[feature_name].resample(time=rs).mean()
@@ -272,8 +284,13 @@ def build_aggregated():
         agg    = xr.merge([X, y]).sel(time=nhrs.time[keep])
         parts.append(agg.astype('float32'))
         n_gap = int(((nhrs == AGG_HOURS) & (nvalid < AGG_HOURS)).sum())
+        why = ''
+        if n_gap:                                               # which variables were missing in those windows
+            full = nhrs == AGG_HOURS
+            cnt = {v: int((full & (ok.resample(time=rs).sum() < AGG_HOURS)).sum()) for v, ok in has.items()}
+            why = ', '.join(f'{v} {n}' for v, n in sorted(cnt.items(), key=lambda kv: -kv[1]) if n)
         print(f"  {yr}: {d.sizes['time']} hourly → {agg.sizes['time']} × {AGG_HOURS}h"
-              + (f"  ({n_gap} windows dropped: missing data)" if n_gap else ""), flush=True)
+              + (f"  ({n_gap} windows dropped: missing {why})" if n_gap else ""), flush=True)
     out = xr.concat(parts, dim='time')
     out.attrs.update({k: str(v) for k, v in CACHE_KEY.items()})
     out.attrs['source_mtime'] = source_stamp()
