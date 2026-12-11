@@ -1,0 +1,17 @@
+% made by thesis_figures.py — \input{tables/T4_bias_land_sea} in the thesis
+\providecommand{\toprule}{\hline}\providecommand{\midrule}{\hline}\providecommand{\bottomrule}{\hline}  % \usepackage{booktabs} gives nicer lines
+\begin{table}[ht]
+\centering
+\small
+\caption{[VALIDATION years — development only] Mean bias (model $-$ observed) in strokes km$^{-2}$ yr$^{-1}$ on the validation years, with the relative bias in brackets. Land: lsm $\geq$ 0.5. The Poisson rate (expected strokes) is the U-Net output for amounts; the calibrated output sets most weak values to zero and is meant for event scores.}
+\label{tab:T4_bias_land_sea}
+\resizebox{\textwidth}{!}{\begin{tabular}{lccccc}
+\toprule
+Region & Observed & U-Net (Poisson rate) & U-Net (calibrated) & Climatology & CAPE $\times$ P (fitted constant) \\
+\midrule
+Whole domain & 1.03 & -0.0561 (-5\%) & -0.000907 (-0\%) & +0.145 (+14\%) & -0.0252 (-2\%) \\
+Land & 0.708 & -0.0811 (-11\%) & -0.212 (-30\%) & +0.083 (+12\%) & -0.0885 (-13\%) \\
+Sea & 1.29 & -0.0351 (-3\%) & +0.175 (+14\%) & +0.198 (+15\%) & +0.0278 (+2\%) \\
+\bottomrule
+\end{tabular}}
+\end{table}
