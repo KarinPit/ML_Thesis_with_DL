@@ -7,12 +7,16 @@ absolute counts therefore don't match, and the scores focus on WHERE and WHEN li
 WWLLN itself is scored against ILDN as the reference: the model learned to predict WWLLN, so
 "WWLLN vs ILDN" is roughly the best it can be expected to do.
 
-Years: only years the model never trained or validated on — 2024 (test year) and 2023 (excluded;
-train_unet.py writes its predictions when EXTRA_PRED_YEARS = [2023]). 2025 has no IMERG for Oct–Dec.
+Years: only years the model never trained or validated on. By default only 2023 (an excluded year;
+train_unet.py writes its predictions when EXTRA_PRED_YEARS = [2023]). The test year 2024 is added only
+with --show-test, once, for the final model. 2025 is excluded (IMERG gap).
 
-Usage (on EC2, from the repo folder, after train_unet.py):
+Usage (on EC2, from the repo folder, after train_unet.py has been run for the same run):
     python ildn_eval.py                                   # the run currently set in train_unet.py
-    python ildn_eval.py unet_12h_poisson_OND_predictions.nc   # the Oct–Dec run
+    python ildn_eval.py --inputs ours+burq+ir             # pick the run like train_unet.py's options
+    python ildn_eval.py --inputs ours+burq+ir --seed 14
+    python ildn_eval.py unet_12h_poisson_OND_predictions.nc   # a predictions file by name
+    python ildn_eval.py --inputs ours+burq+ir --show-test # + the test year: final model only
 Only months that have ILDN data are compared (a year-month without a single ILDN stroke counts as missing).
 
 Needs the ILDN files in the data folder:   data/<year>_for_yoav_including_cloud.txt
@@ -32,8 +36,9 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import matplotlib.colors as mcolors
 
+import argparse
 import re
-from run_info import default_pred_file, run_folder, run_label, _load, season_name
+from run_info import read_train_config, TRAIN_SCRIPT, run_folder, run_label, _load, season_name
 
 # ── Settings ──────────────────────────────────────────────────────────────────
 DATA_DIR   = '/home/ec2-user/ML_Thesis_with_DL/data'
@@ -56,35 +61,55 @@ SEQ = mcolors.LinearSegmentedColormap.from_list(
 SEQ.set_bad('#ffffff')
 
 # ── Predictions: test years + extra held-out years ────────────────────────────
-args = [a for a in sys.argv[1:] if not a.startswith('--')]
-PRED_FILE = args[0] if args else default_pred_file()
+_ap = argparse.ArgumentParser(description='Score a train_unet.py run against the Israeli network (ILDN).')
+_ap.add_argument('pred_file', nargs='?', help='predictions file (default: the run chosen by --inputs / --seed, '
+                                              'else the run currently set in train_unet.py)')
+_ap.add_argument('--inputs', choices=['ours', 'burq', 'ours+burq', 'ours+burq+ir'],
+                 help='which run: the same as train_unet.py --inputs')
+_ap.add_argument('--seed', type=int, help='which run: the same as train_unet.py --seed')
+_ap.add_argument('--show-test', action='store_true',
+                 help='also score the test year(s): only once, for the final model')
+ARGS = _ap.parse_args()
+_over = {k: v for k, v in [('INPUTS', ARGS.inputs), ('SEED', ARGS.seed)] if v is not None}
+PRED_FILE = ARGS.pred_file or read_train_config(TRAIN_SCRIPT, _over or None).get('OUT_PATH')
+if not PRED_FILE:
+    sys.exit("Could not read OUT_PATH from train_unet.py — pass a predictions file")
 PRED_PATH = PRED_FILE if os.path.isabs(PRED_FILE) else os.path.join(DATA_DIR, PRED_FILE)
 if not os.path.exists(PRED_PATH):
     sys.exit(f"{PRED_PATH} not found — run train_unet.py first (or pass a predictions file)")
 EXTRA_PATH = re.sub(r'_predictions\.nc$', '_predictions_extra.nc', PRED_PATH)
 
-pred_main = xr.open_dataset(PRED_PATH).load()
+# The main predictions file holds the TEST year(s). Its attributes describe the run; its data is
+# read only with --show-test, so the test year stays closed until the final model.
+pred_main = xr.open_dataset(PRED_PATH)
 A = {k: _load(v) for k, v in pred_main.attrs.items()}
 AGG    = int(A.get('agg_hours', 12))
 FSS_W  = int(A.get('fss_window', 3))
 MONTHS = list(A.get('test_months') or A.get('months', [10, 11, 12]))   # the months that were predicted
-parts  = [pred_main]
+TEST_YRS = [int(y) for y in (A.get('test_years') or [])]
+parts  = []
+if ARGS.show_test:
+    parts.append(pred_main.load())
+    print(f"--show-test: the test year(s) {TEST_YRS} are scored too", flush=True)
 if os.path.exists(EXTRA_PATH):
     pred_extra = xr.open_dataset(EXTRA_PATH).load()
     if pred_extra.attrs.get('ckpt_trained_at') != pred_main.attrs.get('ckpt_trained_at'):
         sys.exit(f"{os.path.basename(EXTRA_PATH)} comes from a different training run than "
-                 f"{os.path.basename(PRED_PATH)} — rerun train_unet.py (RETRAIN = False is enough).")
+                 f"{os.path.basename(PRED_PATH)} — rerun train_unet.py for this run (no --retrain needed).")
     parts.append(pred_extra)
+elif not ARGS.show_test:
+    sys.exit(f"{os.path.basename(EXTRA_PATH)} not found. It holds the held-out year 2023: run train_unet.py "
+             f"for this run again (no --retrain needed; EXTRA_PRED_YEARS = [2023] in train_unet.py).")
 else:
     print(f"NOTE: {os.path.basename(EXTRA_PATH)} not found — only test years can be scored. Set "
-          f"EXTRA_PRED_YEARS = [2023] in train_unet.py and rerun it (RETRAIN = False is enough).", flush=True)
+          f"EXTRA_PRED_YEARS = [2023] in train_unet.py and rerun it (no --retrain needed).", flush=True)
 keep_vars = ['pred_count', 'obs_count']
 pred = xr.concat([p[keep_vars] for p in parts], dim='time').sortby('time')
 pred_years = sorted(set(pd.DatetimeIndex(pred.time.values).year))
 
 RUN_NAME  = run_folder(pred_main.attrs, PRED_PATH)
 RUN_LABEL = run_label(pred_main.attrs)
-OUT_DIR   = os.path.join(FIG_ROOT, RUN_NAME, 'ildn')
+OUT_DIR   = os.path.join(FIG_ROOT, RUN_NAME, 'ildn_with_test' if ARGS.show_test else 'ildn')
 os.makedirs(OUT_DIR, exist_ok=True)
 print(f"Run: {RUN_LABEL}\n  predictions for {pred_years}\n  output → {OUT_DIR}", flush=True)
 
@@ -122,11 +147,14 @@ print(f"ILDN: {n_all:,} strokes in {len(files)} files → {len(ildn):,} in month
 
 YEARS = [y for y in ildn_years if y in pred_years]
 for y in ildn_years:
-    if y not in pred_years:
+    if y in TEST_YRS and not ARGS.show_test:
+        print(f"  {y}: test year — not scored (only with --show-test, once, for the final model)", flush=True)
+    elif y not in pred_years:
         print(f"  {y}: ILDN data but no model predictions (no complete inputs, or not in "
               f"TEST_YEARS / EXTRA_PRED_YEARS) — skipped", flush=True)
 if not YEARS:
     sys.exit("No year has both ILDN data and model predictions.")
+ildn = ildn[ildn.t.dt.year.isin(YEARS)]          # strokes of the years being scored only
 _pt = pd.DatetimeIndex(pred.time.values)
 pred = pred.sel(time=np.array([(y, m) in covered for y, m in zip(_pt.year, _pt.month)]))
 for y in YEARS:
@@ -161,7 +189,12 @@ print(f"Box lat {blat.min():.2f}–{blat.max():.2f}, lon {blon.min():.2f}–{blo
 
 # baselines from the aggregated cache (if it has the inputs): R14 = CAPE × precipitation (scale-free
 # scores don't need its constant) and the training-years monthly climatology of WWLLN
-PREP_PATH = os.path.join(DATA_DIR, f'jones_israel_{AGG}h_{season_name(MONTHS)}.nc')
+# the aggregated file of this run's input set (train_unet.py PREP_PATH, e.g. ..._ALL_inoursburqir.nc);
+# every input set has cape, precipitation, ltg and lsm, so the plain file is the fallback
+_tag = re.match(r'_in[a-z]+', str(A.get('run_tag', '')))
+_cands = [os.path.join(DATA_DIR, f'jones_israel_{AGG}h_{season_name(MONTHS)}{t}.nc')
+          for t in ([_tag.group(0)] if _tag else []) + ['']]
+PREP_PATH = next((p for p in _cands if os.path.exists(p)), _cands[0])
 lsm_box = None
 if os.path.exists(PREP_PATH):
     cache = xr.open_dataset(PREP_PATH)
