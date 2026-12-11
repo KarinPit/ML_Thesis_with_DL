@@ -1,0 +1,112 @@
+{
+ "run_folder": "unet_12h_poisson_inoursburqir_cal_959b5b",
+ "label": "U-Net · Poisson · 12 h · calibrated",
+ "predictions": [
+  "/home/ec2-user/ML_Thesis_with_DL/data/unet_12h_poisson_inoursburqir_ALL_predictions.nc"
+ ],
+ "settings": {
+  "box": [
+   30.0,
+   34.5,
+   32.0,
+   36.5
+  ],
+  "ildn_types": "all",
+  "ildn_min_ka": 0.0,
+  "ildn_time_offset_h": 0,
+  "active_min": 1,
+  "years": [
+   2023
+  ],
+  "agg_hours": 12,
+  "fss_window": 3,
+  "ildn_files": [
+   "/home/ec2-user/ML_Thesis_with_DL/data/2023_for_yoav_including_cloud.txt",
+   "/home/ec2-user/ML_Thesis_with_DL/data/2024_for_yoav_including_cloud.txt",
+   "/home/ec2-user/ML_Thesis_with_DL/data/2025_for_yoav_including_cloud.txt"
+  ]
+ },
+ "time_check": {
+  "lags_h": [
+   -6,
+   -5,
+   -4,
+   -3,
+   -2,
+   -1,
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6
+  ],
+  "corr": [
+   0.657,
+   0.691,
+   0.728,
+   0.766,
+   0.808,
+   0.85,
+   0.881,
+   0.854,
+   0.822,
+   0.784,
+   0.75,
+   0.715,
+   0.683
+  ],
+  "best_lag_h": 0
+ },
+ "scores": {
+  "2023": {
+   "U-Net": {
+    "windows": 696,
+    "active_windows": 415,
+    "spearman_box_total": 0.6299,
+    "auc_active_window": 0.6406,
+    "fss_freq_matched": 0.1576,
+    "fss_ge1": 0.1571,
+    "map_spearman": 0.3329,
+    "ratio_to_ildn": 0.3654
+   },
+   "WWLLN": {
+    "windows": 696,
+    "active_windows": 415,
+    "spearman_box_total": 0.7252,
+    "auc_active_window": 0.705,
+    "fss_freq_matched": 0.265,
+    "fss_ge1": 0.265,
+    "map_spearman": 0.3603,
+    "ratio_to_ildn": 0.5613
+   },
+   "R14 (CAPE×P)": {
+    "windows": 696,
+    "active_windows": 415,
+    "spearman_box_total": 0.5323,
+    "auc_active_window": 0.6907,
+    "fss_freq_matched": 0.1695,
+    "fss_ge1": 0.1682,
+    "map_spearman": 0.484,
+    "ratio_to_ildn": 0.2509
+   },
+   "Climatology": {
+    "windows": 696,
+    "active_windows": 415,
+    "spearman_box_total": 0.14,
+    "auc_active_window": 0.525,
+    "fss_freq_matched": 0.0366,
+    "fss_ge1": 0.0723,
+    "map_spearman": 0.1067,
+    "ratio_to_ildn": 0.4245
+   },
+   "_ildn": {
+    "strokes_in_box": 278680,
+    "windows": 696,
+    "active_windows": 415,
+    "cell_event_rate": 0.0384
+   }
+  }
+ }
+}
