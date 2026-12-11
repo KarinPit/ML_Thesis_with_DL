@@ -262,11 +262,13 @@ else:
     print(f"  {HOURLY_PATH} not found — time-zone check skipped", flush=True)
 
 # ── Scores ─────────────────────────────────────────────────────────────────────
-def fss_mean(obs_bin, est_bin):
+SCALES = [1, 5, 9]                      # extra neighbourhood sizes (cells) for "where", besides FSS_W
+
+def fss_mean(obs_bin, est_bin, w=FSS_W):
     vals = []
     for o, p in zip(obs_bin, est_bin):
-        of = uniform_filter(o.astype(float), FSS_W, mode='constant')
-        pf = uniform_filter(p.astype(float), FSS_W, mode='constant')
+        of = uniform_filter(o.astype(float), w, mode='constant')
+        pf = uniform_filter(p.astype(float), w, mode='constant')
         den = np.sum(of ** 2 + pf ** 2)
         if den > 0:
             vals.append(1 - np.sum((of - pf) ** 2) / den)
@@ -286,6 +288,7 @@ def scores(Iobs, est):
         'spearman_box_total': float(spearmanr(tot_e, tot_i)[0]),
         'auc_active_window': float(roc_auc_score(active, tot_e)) if 0 < active.sum() < len(active) else np.nan,
         'fss_freq_matched': fss_mean(obs_bin, est_fm),
+        **{f'fss_fm_{w}': fss_mean(obs_bin, est_fm, w) for w in SCALES if w != FSS_W},
         'fss_ge1': fss_mean(obs_bin, est >= 1),
         'map_spearman': float(spearmanr(ce, ci)[0]),
         'ratio_to_ildn': float(tot_e.sum() / max(tot_i.sum(), 1e-9)),
@@ -304,7 +307,11 @@ for g in groups:
 
 LABELS = {'spearman_box_total': 'Spearman r, box total per window (when)',
           'auc_active_window':  f'AUC: active window (≥{ACTIVE_MIN} ILDN strokes) vs not',
-          'fss_freq_matched':   f'FSS {FSS_W}×{FSS_W}, frequency-matched (where)',
+          **{f'fss_fm_{w}':     f'FSS {w}×{w} ({w * 0.25:g}°), frequency-matched (where)'
+             for w in SCALES if w < FSS_W},
+          'fss_freq_matched':   f'FSS {FSS_W}×{FSS_W} ({FSS_W * 0.25:g}°), frequency-matched (where)',
+          **{f'fss_fm_{w}':     f'FSS {w}×{w} ({w * 0.25:g}°), frequency-matched (where)'
+             for w in SCALES if w > FSS_W},
           'fss_ge1':            f'FSS {FSS_W}×{FSS_W}, ≥1 stroke in both',
           'map_spearman':       'Spearman r, mean map (climatological where)',
           'ratio_to_ildn':      'total / ILDN total'}
