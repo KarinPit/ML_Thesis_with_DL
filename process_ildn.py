@@ -25,8 +25,8 @@ Rules
   * A file covers the days from its first to its last stroke. Hours that no file covers get
     data_available = 0: missing, not "no lightning".
   * Each stroke is counted in the nearest grid point (as process_wwln.py). Grid: 27–38°N, 28–39.25°E.
-  * The *_for_yoav_including_cloud.txt files (used by ildn_eval.py) are a different ILDN product (other
-    locations and stroke types); if they are in data/ILDN they are skipped.
+  * The *_for_yoav_including_cloud.txt files are not ILDN (they are ENTLN data); if they are in
+    data/ILDN they are skipped.
 
 Usage (on EC2, from the repo folder):
     python process_ildn.py               # ground strokes (G), all files in data/ILDN
@@ -153,7 +153,7 @@ def read_csv(path):
     raw = pd.read_csv(path, sep=r'\s+', header=None, dtype=str)
     first = str(raw.iloc[0, 0])
     if re.fullmatch(r'\d{4}-\d{2}-\d{2}', first):
-        print("    looks like a *_for_yoav_including_cloud.txt file (another ILDN product) — skipped", flush=True)
+        print("    looks like a *_for_yoav_including_cloud.txt file (ENTLN, not ILDN) — skipped", flush=True)
         return None
     if not re.fullmatch(r'\d{1,2}/\d{1,2}/\d{4}', first) or raw.shape[1] < 5:
         print(f"    unknown layout (first row: {raw.iloc[0].tolist()}) — skipped. Expected: date dd/mm/yyyy, "
@@ -178,8 +178,7 @@ for f in files:
     t0 = time.time()
     print(f"  {name}", flush=True)
     if 'for_yoav' in name:
-        print("    a *_for_yoav_including_cloud.txt file (another ILDN product, used by ildn_eval.py) — skipped",
-              flush=True)
+        print("    a *_for_yoav_including_cloud.txt file (ENTLN, not ILDN) — skipped", flush=True)
         continue
     df = read_excel(f) if name.lower().endswith(('.xlsx', '.xls')) else read_csv(f)
     if df is None or df.empty:

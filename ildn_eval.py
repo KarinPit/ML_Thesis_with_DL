@@ -17,9 +17,10 @@ Usage (on EC2, from the repo folder, after train_unet.py has been run for the sa
     python ildn_eval.py --inputs ours+burq+ir --seed 14
     python ildn_eval.py unet_12h_poisson_OND_predictions.nc   # a predictions file by name
     python ildn_eval.py --inputs ours+burq+ir --show-test # + the test year: final model only
-Only months that have ILDN data are compared (a year-month without a single ILDN stroke counts as missing).
+Only windows that ILDN covers are compared (data_available in the ILDN files).
 
-Needs the ILDN files in the data folder:   data/<year>_for_yoav_including_cloud.txt
+Needs the ILDN files made by process_ildn.py:   data/ildn_on_era5_grid_<year>.nc  (ground strokes, hourly,
+on the 0.25° grid; the same ILDN data that train_unet.py --target ildn learns)
 Outputs: figures/<run folder>/ildn/  (same run folder as jones_figures.py) — figures + ildn_summary.json
 """
 import glob, json, os, sys, warnings
@@ -43,13 +44,10 @@ from run_info import read_train_config, TRAIN_SCRIPT, run_folder, run_label, _lo
 # ── Settings ──────────────────────────────────────────────────────────────────
 DATA_DIR   = '/home/ec2-user/ML_Thesis_with_DL/data'
 FIG_ROOT   = '/home/ec2-user/ML_Thesis_with_DL/figures'
-ILDN_GLOB  = os.path.join(DATA_DIR, '*_for_yoav_including_cloud.txt')   # one file per year
-HOURLY_PATH = os.path.join(DATA_DIR, 'jones_israel_all_years.nc')        # hourly WWLLN, for the time check
+ILDN_FMT   = os.path.join(DATA_DIR, 'ildn_on_era5_grid_{year}.nc')     # from process_ildn.py, one per year
+ILDN_GLOB  = ILDN_FMT.format(year='*')
 
 BOX        = (30.0, 34.5, 32.0, 36.5)   # lat_min, lat_max, lon_min, lon_max: Israel + nearby sea and land
-ILDN_TYPES = 'all'                      # 'all' | 'CG' (ground strokes only) | 'IC' (cloud strokes only)
-ILDN_MIN_KA = 0.0                       # drop strokes weaker than this |peak current| (kA); 0 = keep all
-ILDN_TIME_OFFSET_H = 0                  # hours to SUBTRACT from ILDN times (2 if the file were Israel winter time)
 ACTIVE_MIN = 1                         # an "active" window has ≥ this many ILDN strokes in the box
 N_CASES    = 4                          # case-study windows (most ILDN strokes)
 
@@ -67,13 +65,9 @@ _ap.add_argument('pred_file', nargs='?', help='predictions file (default: the ru
 _ap.add_argument('--inputs', choices=['ours', 'burq', 'ours+burq', 'ours+burq+ir'],
                  help='which run: the same as train_unet.py --inputs')
 _ap.add_argument('--seed', type=int, help='which run: the same as train_unet.py --seed')
-_ap.add_argument('--types', choices=['all', 'CG', 'IC'],
-                 help="ILDN strokes used: 'all' (default), 'CG' (ground strokes only), 'IC' (cloud strokes only)")
 _ap.add_argument('--show-test', action='store_true',
                  help='also score the test year(s): only once, for the final model')
 ARGS = _ap.parse_args()
-if ARGS.types:
-    ILDN_TYPES = ARGS.types
 _over = {k: v for k, v in [('INPUTS', ARGS.inputs), ('SEED', ARGS.seed)] if v is not None}
 PRED_FILE = ARGS.pred_file or read_train_config(TRAIN_SCRIPT, _over or None).get('OUT_PATH')
 if not PRED_FILE:
@@ -91,6 +85,9 @@ AGG    = int(A.get('agg_hours', 12))
 FSS_W  = int(A.get('fss_window', 3))
 MONTHS = list(A.get('test_months') or A.get('months', [10, 11, 12]))   # the months that were predicted
 TEST_YRS = [int(y) for y in (A.get('test_years') or [])]
+if A.get('target') == 'ildn':
+    sys.exit("This model learned ILDN (train_unet.py --target ildn): its scores against ILDN are the validation "
+             "block that train_unet.py prints (2022–2023). ildn_eval.py is for the WWLLN-trained models.")
 parts  = []
 if ARGS.show_test:
     parts.append(pred_main.load())
@@ -113,43 +110,22 @@ pred_years = sorted(set(pd.DatetimeIndex(pred.time.values).year))
 
 RUN_NAME  = run_folder(pred_main.attrs, PRED_PATH)
 RUN_LABEL = run_label(pred_main.attrs)
-OUT_DIR   = os.path.join(FIG_ROOT, RUN_NAME, 'ildn' + ('' if ILDN_TYPES == 'all' else f'_{ILDN_TYPES}')
-                         + ('_with_test' if ARGS.show_test else ''))
+OUT_DIR   = os.path.join(FIG_ROOT, RUN_NAME, 'ildn_with_test' if ARGS.show_test else 'ildn')
 os.makedirs(OUT_DIR, exist_ok=True)
+_old = os.path.join(OUT_DIR, 'ildn0_time_alignment.png')     # made by older versions from other data
+if os.path.exists(_old):
+    os.remove(_old)
 print(f"Run: {RUN_LABEL}\n  predictions for {pred_years}\n  output → {OUT_DIR}", flush=True)
 
 lats, lons = pred.lat.values.astype(float), pred.lon.values.astype(float)
 dlat, dlon = lats[1] - lats[0], lons[1] - lons[0]
 
-# ── ILDN strokes ──────────────────────────────────────────────────────────────
-COLS = ['date', 'time', 'lat', 'lon', 'peak_ka', 'c6', 'n_sensors', 'c8', 'c9', 'type', 'c11', 'c12', 'c13']
-
-def read_ildn(path):
-    df = pd.read_csv(path, sep=r'\s+', header=None, names=COLS, usecols=['date', 'time', 'lat', 'lon',
-                                                                         'peak_ka', 'type'])
-    df['t'] = pd.to_datetime(df['date'] + ' ' + df['time'], errors='coerce')
-    bad = int(df['t'].isna().sum())
-    if bad:
-        print(f"  {os.path.basename(path)}: {bad} rows with unreadable time skipped", flush=True)
-    return df.dropna(subset=['t']).drop(columns=['date', 'time'])
-
-files = sorted(glob.glob(ILDN_GLOB))
-if not files:
-    sys.exit(f"No ILDN files match {ILDN_GLOB} — copy the <year>_for_yoav_including_cloud.txt files there")
-ildn = pd.concat([read_ildn(f) for f in files], ignore_index=True)
-ildn['t'] = ildn['t'] - pd.Timedelta(hours=ILDN_TIME_OFFSET_H)
-n_all = len(ildn)
-ildn = ildn[ildn.t.dt.month.isin(MONTHS)]
-covered = set(zip(ildn.t.dt.year, ildn.t.dt.month))   # (year, month) with ILDN data (before the type filters)
-if ILDN_TYPES == 'CG':
-    ildn = ildn[ildn['type'] == 'G']
-elif ILDN_TYPES == 'IC':
-    ildn = ildn[ildn['type'] == 'C']
-ildn = ildn[ildn['peak_ka'].abs() >= ILDN_MIN_KA]
-ildn_years = sorted(set(ildn.t.dt.year))
-print(f"ILDN: {n_all:,} strokes in {len(files)} files → {len(ildn):,} in months {MONTHS} "
-      f"(types: {ILDN_TYPES}, |I| ≥ {ILDN_MIN_KA:g} kA), years {ildn_years}", flush=True)
-
+# ── ILDN: hourly ground strokes on the 0.25° grid (process_ildn.py) → the model's windows ──
+ILDN_FILES = sorted(glob.glob(ILDN_GLOB))
+if not ILDN_FILES:
+    sys.exit(f"No ILDN files like {ILDN_GLOB} — run python process_ildn.py first")
+ildn_years = sorted(int(re.search(r'_(\d{4})\.nc$', f).group(1)) for f in ILDN_FILES)
+print(f"ILDN files (process_ildn.py): {ildn_years}", flush=True)
 YEARS = [y for y in ildn_years if y in pred_years]
 for y in ildn_years:
     if y in TEST_YRS and not ARGS.show_test:
@@ -159,27 +135,26 @@ for y in ildn_years:
               f"TEST_YEARS / EXTRA_PRED_YEARS) — skipped", flush=True)
 if not YEARS:
     sys.exit("No year has both ILDN data and model predictions.")
-ildn = ildn[ildn.t.dt.year.isin(YEARS)]          # strokes of the years being scored only
-_pt = pd.DatetimeIndex(pred.time.values)
-pred = pred.sel(time=np.array([(y, m) in covered for y, m in zip(_pt.year, _pt.month)]))
+_types, _parts = set(), []
 for y in YEARS:
-    print(f"  {y}: months with ILDN data {sorted(m for yy, m in covered if yy == y)}", flush=True)
+    with xr.open_dataset(ILDN_FMT.format(year=y)) as f:
+        _c = f['lightning_count'].astype('float32').load()
+        _a = f['data_available'].astype('float32').load()
+        _types.add(str(f.attrs.get('stroke_types', '?')))
+    _rs = f'{AGG}h'
+    _parts.append(_c.resample(time=_rs).sum().where(_a.resample(time=_rs).sum() == AGG))   # whole windows only
+STROKE_TYPES = ', '.join(sorted(_types))          # 'G' = ground strokes only (process_ildn.py default)
+_il = (xr.concat(_parts, dim='time').reindex(time=pred.time.values)
+       .reindex(lat=lats, lon=lons, method='nearest', tolerance=0.01).transpose('time', 'lat', 'lon').values)
+_bi = np.where((lats >= BOX[0]) & (lats <= BOX[1]))[0]
+_bj = np.where((lons >= BOX[2]) & (lons <= BOX[3]))[0]
+_cov = np.isfinite(_il[:, _bi][:, :, _bj]).all(axis=(1, 2))      # windows ILDN covers (whole box)
+pred = pred.isel(time=np.where(_cov)[0])
+I_full = np.nan_to_num(_il[_cov]).astype('float32')
 times = pd.DatetimeIndex(pred.time.values)
-
-# snap to the nearest grid point (same rule as process_wwln.py) and to the model's windows
-ildn['i'] = np.round((ildn['lat'] - lats[0]) / dlat).astype(int)
-ildn['j'] = np.round((ildn['lon'] - lons[0]) / dlon).astype(int)
-ildn = ildn[(ildn.i >= 0) & (ildn.i < len(lats)) & (ildn.j >= 0) & (ildn.j < len(lons))]
-season0 = pd.to_datetime(ildn.t.dt.year.astype(str) + f'-{min(MONTHS):02d}-01')
-step = pd.Timedelta(hours=AGG)
-ildn['win'] = season0 + ((ildn.t - season0) // step) * step
-ildn['k'] = times.get_indexer(ildn['win'])
-n_outside = int((ildn['k'] < 0).sum())
-ildn_w = ildn[ildn.k >= 0]
-I_full = np.zeros((len(times), len(lats), len(lons)), dtype='float32')
-np.add.at(I_full, (ildn_w.k.values, ildn_w.i.values, ildn_w.j.values), 1)
-print(f"  gridded {len(ildn_w):,} strokes onto {len(times)} × {AGG}-h windows "
-      f"({n_outside:,} fell in windows the model has no prediction for — incomplete inputs)", flush=True)
+for y in YEARS:
+    print(f"  {y}: {int((times.year == y).sum())} windows with ILDN data and predictions "
+          f"(stroke types: {STROKE_TYPES})", flush=True)
 
 # ── Box around Israel ─────────────────────────────────────────────────────────
 bi = np.where((lats >= BOX[0]) & (lats <= BOX[1]))[0]
@@ -225,46 +200,6 @@ if os.path.exists(PREP_PATH):
                                           for m in times.month]).astype('float32')
 else:
     print(f"  {PREP_PATH} not found — R14 and climatology baselines skipped", flush=True)
-
-# ── Time-zone check: hourly ILDN vs hourly WWLLN in the box at different lags ──
-lag_res = None
-if os.path.exists(HOURLY_PATH):
-    h = xr.open_dataset(HOURLY_PATH)['ltg']
-    hb = h.isel(lat=np.where((h.lat >= BOX[0] - 1e-6) & (h.lat <= BOX[1] + 1e-6))[0],
-                lon=np.where((h.lon >= BOX[2] - 1e-6) & (h.lon <= BOX[3] + 1e-6))[0])
-    hb = hb.sel(time=hb.time.dt.year.isin(YEARS) & hb.time.dt.month.isin(MONTHS))
-    w_h = hb.sum(['lat', 'lon'], min_count=1).to_series()
-    in_box = ildn[(ildn.lat >= BOX[0]) & (ildn.lat <= BOX[1]) & (ildn.lon >= BOX[2]) & (ildn.lon <= BOX[3])]
-    i_h = in_box.groupby(in_box.t.dt.floor('h')).size().reindex(w_h.index, fill_value=0)
-    lags = np.arange(-6, 7)
-    cors = []
-    for L in lags:                                   # corr( WWLLN(t), ILDN(t + L) )
-        a, b = w_h.values, i_h.shift(-L).values
-        ok = np.isfinite(a) & np.isfinite(b)
-        cors.append(pearsonr(np.log1p(a[ok]), np.log1p(b[ok]))[0] if ok.sum() > 10 else np.nan)
-    cors = np.array(cors)
-    best = int(lags[np.nanargmax(cors)])
-    lag_res = {'lags_h': lags.tolist(), 'corr': np.round(cors, 3).tolist(), 'best_lag_h': best}
-    r0 = float(cors[lags == 0][0])
-    if np.nanmax(cors) < 0.3:
-        print(f"WARNING time check: hourly ILDN and WWLLN in the box hardly correlate at any lag "
-              f"(best r = {np.nanmax(cors):.2f}) — check the ILDN files and the box", flush=True)
-    elif best == 0 or np.nanmax(cors) < r0 + 0.03:
-        print(f"Time check: ILDN and WWLLN line up at lag 0 h (r = {r0:.2f}) — times agree", flush=True)
-    else:
-        print(f"WARNING time check: ILDN lines up best with WWLLN when shifted by {best:+d} h "
-              f"(r = {np.nanmax(cors):.2f} vs {cors[lags == 0][0]:.2f} at 0 h). If ILDN is in local time, set "
-              f"ILDN_TIME_OFFSET_H = {ILDN_TIME_OFFSET_H + best} and rerun.", flush=True)
-    fig, ax = plt.subplots(figsize=(6, 3.6), constrained_layout=True)
-    ax.plot(lags, cors, color=C_WWLLN, lw=2, marker='o', ms=6)
-    ax.axvline(0, color=INK2, lw=1, ls=':')
-    ax.set_xlabel('lag L (h): correlation of WWLLN(t) with ILDN(t + L)', color=INK2)
-    ax.set_ylabel('r (hourly box totals, log1p)', color=INK2)
-    ax.set_title(f'Time alignment ILDN vs WWLLN — best lag {best:+d} h', color=INK, fontsize=11)
-    ax.grid(color=GRID, lw=0.8); ax.set_axisbelow(True)
-    fig.savefig(os.path.join(OUT_DIR, 'ildn0_time_alignment.png'), dpi=150); plt.close(fig)
-else:
-    print(f"  {HOURLY_PATH} not found — time-zone check skipped", flush=True)
 
 # ── Scores ─────────────────────────────────────────────────────────────────────
 SCALES = [1, 5, 9]                      # extra neighbourhood sizes (cells) for "where", besides FSS_W
@@ -437,7 +372,7 @@ def draw(ax, field, norm, title):
     return im
 
 def stamp(fig):
-    fig.text(0.995, -0.01, f"{RUN_NAME} · ILDN {ILDN_TYPES}, box {BOX}", ha='right', va='top',
+    fig.text(0.995, -0.01, f"{RUN_NAME} · ILDN ({STROKE_TYPES}), box {BOX}", ha='right', va='top',
              fontsize=6.5, color='0.45')
 
 ylab = ', '.join(map(str, YEARS))
@@ -550,10 +485,8 @@ clean = lambda d: {k: (None if isinstance(v, float) and not np.isfinite(v) else
                        round(v, 4) if isinstance(v, float) else v) for k, v in d.items()}
 summary = {
     'run_folder': RUN_NAME, 'label': RUN_LABEL, 'predictions': [PRED_PATH] + ([EXTRA_PATH] if len(parts) > 1 else []),
-    'settings': {'box': BOX, 'ildn_types': ILDN_TYPES, 'ildn_min_ka': ILDN_MIN_KA,
-                 'ildn_time_offset_h': ILDN_TIME_OFFSET_H, 'active_min': ACTIVE_MIN, 'years': YEARS,
-                 'agg_hours': AGG, 'fss_window': FSS_W, 'ildn_files': files},
-    'time_check': lag_res,
+    'settings': {'box': BOX, 'ildn_stroke_types': STROKE_TYPES, 'active_min': ACTIVE_MIN, 'years': YEARS,
+                 'agg_hours': AGG, 'fss_window': FSS_W, 'ildn_files': ILDN_FILES},
     'scores': {g: {k: (v if k == '_by_size' else clean(v)) for k, v in r.items()} for g, r in results.items()},
 }
 with open(os.path.join(OUT_DIR, 'ildn_summary.json'), 'w') as fh:
