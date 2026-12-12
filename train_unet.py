@@ -572,6 +572,21 @@ optimizer = optim.Adam(model.parameters(), lr=LR_USED)
 def train(model, train_inputs, train_targets, val_inputs, val_targets):
     best_val_loss, patience_counter, best_epoch = float('inf'), 0, 0
     history = []                                   # [epoch, train loss, val loss] — saved with the checkpoint
+
+    def _val_loss():
+        model.eval()
+        tot, n = 0.0, 0
+        with torch.no_grad():
+            for i in range(0, len(val_inputs), BATCH_SIZE):
+                xb, yb = val_inputs[i:i + BATCH_SIZE].to(DEVICE), val_targets[i:i + BATCH_SIZE].to(DEVICE)
+                tot += criterion(model(xb), yb).item() * len(xb); n += len(xb)
+        return tot / n
+
+    if FINETUNE:   # the WWLLN model itself is the first candidate: fine-tuning replaces it only if val loss improves
+        best_val_loss = _val_loss()
+        print(f'Epoch 0 (the WWLLN model, before fine-tuning), Val loss: {best_val_loss:.4f}', flush=True)
+        history.append([0, None, round(best_val_loss, 6)])
+        torch.save(model.state_dict(), CKPT_PATH)
     for epoch in range(EPOCHS):
         model.train()
         perm = torch.randperm(len(train_inputs))
@@ -586,13 +601,7 @@ def train(model, train_inputs, train_targets, val_inputs, val_targets):
             tr_loss += loss.item() * len(idx); n += len(idx)
         tr_loss /= n
 
-        model.eval()
-        va_loss, n = 0.0, 0
-        with torch.no_grad():
-            for i in range(0, len(val_inputs), BATCH_SIZE):
-                xb, yb = val_inputs[i:i + BATCH_SIZE].to(DEVICE), val_targets[i:i + BATCH_SIZE].to(DEVICE)
-                va_loss += criterion(model(xb), yb).item() * len(xb); n += len(xb)
-        va_loss /= n
+        va_loss = _val_loss()
         print(f'Epoch {epoch+1}/{EPOCHS}, Train loss: {tr_loss:.4f}, Val loss: {va_loss:.4f}', flush=True)
         history.append([epoch + 1, round(tr_loss, 6), round(va_loss, 6)])
 
@@ -604,6 +613,8 @@ def train(model, train_inputs, train_targets, val_inputs, val_targets):
             if patience_counter >= PATIENCE:
                 print(f"Early stopping at epoch {epoch+1}", flush=True)
                 break
+    if FINETUNE and best_epoch == 0:
+        print("Fine-tuning never lowered the validation loss: the checkpoint is the WWLLN model itself", flush=True)
     return {'best_epoch': best_epoch, 'epochs_run': epoch + 1, 'best_val_loss': round(best_val_loss, 6),
             'history': history}
 
