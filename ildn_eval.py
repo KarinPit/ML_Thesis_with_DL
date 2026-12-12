@@ -67,9 +67,13 @@ _ap.add_argument('pred_file', nargs='?', help='predictions file (default: the ru
 _ap.add_argument('--inputs', choices=['ours', 'burq', 'ours+burq', 'ours+burq+ir'],
                  help='which run: the same as train_unet.py --inputs')
 _ap.add_argument('--seed', type=int, help='which run: the same as train_unet.py --seed')
+_ap.add_argument('--types', choices=['all', 'CG', 'IC'],
+                 help="ILDN strokes used: 'all' (default), 'CG' (ground strokes only), 'IC' (cloud strokes only)")
 _ap.add_argument('--show-test', action='store_true',
                  help='also score the test year(s): only once, for the final model')
 ARGS = _ap.parse_args()
+if ARGS.types:
+    ILDN_TYPES = ARGS.types
 _over = {k: v for k, v in [('INPUTS', ARGS.inputs), ('SEED', ARGS.seed)] if v is not None}
 PRED_FILE = ARGS.pred_file or read_train_config(TRAIN_SCRIPT, _over or None).get('OUT_PATH')
 if not PRED_FILE:
@@ -109,7 +113,8 @@ pred_years = sorted(set(pd.DatetimeIndex(pred.time.values).year))
 
 RUN_NAME  = run_folder(pred_main.attrs, PRED_PATH)
 RUN_LABEL = run_label(pred_main.attrs)
-OUT_DIR   = os.path.join(FIG_ROOT, RUN_NAME, 'ildn_with_test' if ARGS.show_test else 'ildn')
+OUT_DIR   = os.path.join(FIG_ROOT, RUN_NAME, 'ildn' + ('' if ILDN_TYPES == 'all' else f'_{ILDN_TYPES}')
+                         + ('_with_test' if ARGS.show_test else ''))
 os.makedirs(OUT_DIR, exist_ok=True)
 print(f"Run: {RUN_LABEL}\n  predictions for {pred_years}\n  output → {OUT_DIR}", flush=True)
 
@@ -324,6 +329,96 @@ for g in groups:
     for key, lab in LABELS.items():
         print(f"  {lab:44s}" + ''.join(f"{r[k][key]:14.3f}" for k in order))
 
+# "Where" by storm size: frequency-matched FSS (threshold over the whole year, as above), averaged
+# separately over windows with few and with many ILDN strokes in the box. Shows whether the low overall
+# score comes from small events (a few ILDN strokes that WWLLN never saw) or from the real storms.
+SIZE_BINS = [(1, 10), (10, 100), (100, 1000), (1000, None)]
+
+def fss_each_window(obs_bin, est_bin, w=FSS_W):
+    out = np.full(len(obs_bin), np.nan)
+    for k, (o, p) in enumerate(zip(obs_bin, est_bin)):
+        of = uniform_filter(o.astype(float), w, mode='constant')
+        pf = uniform_filter(p.astype(float), w, mode='constant')
+        den = np.sum(of ** 2 + pf ** 2)
+        if den > 0:
+            out[k] = 1 - np.sum((of - pf) ** 2) / den
+    return out
+
+def by_size(Iobs, est):
+    obs_bin = Iobs >= 1
+    f_obs = obs_bin.mean()
+    thr = np.quantile(est, 1 - f_obs) if 0 < f_obs < 1 else np.inf
+    fw = fss_each_window(obs_bin, est >= thr if thr > 0 else est > 0)
+    tot = Iobs.sum(axis=(1, 2))
+    res = {}
+    for lo, hi in SIZE_BINS:
+        sel = (tot >= lo) & (tot < hi if hi else True)
+        res[f'{lo}-{hi - 1}' if hi else f'>={lo}'] = {
+            'windows': int(sel.sum()), 'ildn_strokes': int(tot[sel].sum()),
+            'fss': float(np.nanmean(fw[sel])) if np.isfinite(fw[sel]).any() else np.nan}
+    return res
+
+for g, m in groups.items():
+    sz = {name: by_size(I[m], f[m]) for name, f in fields.items()}
+    results[g]['_by_size'] = sz
+    tot_all = max(int(I[m].sum()), 1)
+    print(f"\n  \"Where\" by storm size, {g} — FSS {FSS_W}×{FSS_W} frequency-matched, windows grouped by "
+          f"ILDN strokes in the box")
+    print(f"  {'ILDN strokes':>14s}{'windows':>9s}{'% strokes':>11s}" + ''.join(f'{k:>14s}' for k in order))
+    for b in sz[order[0]]:
+        n, ns = sz[order[0]][b]['windows'], sz[order[0]][b]['ildn_strokes']
+        print(f"  {b:>14s}{n:9d}{100 * ns / tot_all:10.1f}%" + ''.join(f"{sz[k][b]['fss']:14.3f}" for k in order))
+
+# ── Same box, WWLLN as the truth ────────────────────────────────────────────────
+# Is the low score against ILDN about the PLACE (the Israel box) or the NETWORK (ILDN sees other lightning
+# than WWLLN)? Here the U-Net is scored against WWLLN — the network it learned — in the same box, in 2023
+# and in the validation years, next to the whole domain for the same years. The test year is not used.
+VAL_PATH = re.sub(r'_predictions\.nc$', '_predictions_val.nc', PRED_PATH)
+ww_sets = {}                                   # column name → (WWLLN truth, estimate)
+_m23 = np.ones(len(times), bool)               # the scored held-out year(s) (without the test year)
+if TEST_YRS and not ARGS.show_test:
+    _m23 = ~np.isin(yr, TEST_YRS)
+_ylab = '+'.join(str(y) for y in sorted(set(yr[_m23])))
+ww_sets[f'U-Net box {_ylab}'] = (fields['WWLLN'][_m23], fields['U-Net'][_m23])
+ww_sets[f'U-Net domain {_ylab}'] = (np.nan_to_num(pred['obs_count'].values)[_m23],
+                                    np.nan_to_num(pred['pred_count'].values)[_m23])
+if os.path.exists(VAL_PATH):
+    pv = xr.open_dataset(VAL_PATH)
+    if pv.attrs.get('ckpt_trained_at') != pred_main.attrs.get('ckpt_trained_at'):
+        print(f"  {os.path.basename(VAL_PATH)} comes from a different training run — validation years skipped "
+              f"(rerun train_unet.py for this run)", flush=True)
+    else:
+        pv = pv[keep_vars].sel(lat=lats, lon=lons, method='nearest').load()
+        _vy = sorted(set(pd.DatetimeIndex(pv.time.values).year))
+        vlab = 'val ' + (f'{_vy[0]}–{_vy[-1] % 100:02d}' if len(_vy) > 1 else str(_vy[0]))
+        vo, ve = np.nan_to_num(pv['obs_count'].values), np.nan_to_num(pv['pred_count'].values)
+        ww_sets[f'U-Net box {vlab}'] = (crop(vo), crop(ve))
+        ww_sets[f'U-Net domain {vlab}'] = (vo, ve)
+        if 'R14 (CAPE×P)' in fields:
+            cpv = (cbox['cape'].clip(min=0) * cbox['precipitation'].clip(min=0)).sel(time=pv.time.values,
+                                                                                      method='nearest')
+            ww_sets[f'CAPE×P box {vlab}'] = (crop(vo), c_r14 * np.nan_to_num(cpv.values))
+else:
+    print(f"  {os.path.basename(VAL_PATH)} not found — validation years skipped (rerun train_unet.py)", flush=True)
+if 'R14 (CAPE×P)' in fields:
+    ww_sets[f'CAPE×P box {_ylab}'] = (fields['WWLLN'][_m23], fields['R14 (CAPE×P)'][_m23])
+_rank = lambda n: (n.startswith('CAPE'), 'domain' in n, 'val' in n)     # U-Net box, U-Net domain, CAPE×P box
+ww_res = {name: scores(*ww_sets[name]) for name in sorted(ww_sets, key=_rank)}
+WW_KEYS = {'fss_ge1':            f'FSS {FSS_W}×{FSS_W}, ≥1 stroke (as in validation)',
+           'fss_fm_1':           'FSS 1×1 (0.25°), frequency-matched',
+           'fss_freq_matched':   f'FSS {FSS_W}×{FSS_W} ({FSS_W * 0.25:g}°), frequency-matched',
+           'fss_fm_9':           'FSS 9×9 (2.25°), frequency-matched',
+           'spearman_box_total': 'Spearman r, total per window (when)',
+           'map_spearman':       'Spearman r, mean map',
+           'ratio_to_ildn':      'total / WWLLN total'}
+WW_KEYS = {k: v for k, v in WW_KEYS.items() if k in next(iter(ww_res.values()))}
+print(f"\n── WWLLN as the truth (the network the model learned), same box {BOX} and whole domain ──")
+_cols = list(ww_res)
+print(f"  {'':40s}" + ''.join(f'{c:>26s}' for c in _cols))
+for key, lab in WW_KEYS.items():
+    print(f"  {lab:40s}" + ''.join(f"{ww_res[c][key]:26.3f}" for c in _cols))
+results['_wwlln_truth'] = ww_res
+
 # ── Figures ─────────────────────────────────────────────────────────────────────
 ext = [blon.min() - abs(dlon) / 2, blon.max() + abs(dlon) / 2, blat.min() - abs(dlat) / 2, blat.max() + abs(dlat) / 2]
 
@@ -459,7 +554,7 @@ summary = {
                  'ildn_time_offset_h': ILDN_TIME_OFFSET_H, 'active_min': ACTIVE_MIN, 'years': YEARS,
                  'agg_hours': AGG, 'fss_window': FSS_W, 'ildn_files': files},
     'time_check': lag_res,
-    'scores': {g: {k: clean(v) for k, v in r.items()} for g, r in results.items()},
+    'scores': {g: {k: (v if k == '_by_size' else clean(v)) for k, v in r.items()} for g, r in results.items()},
 }
 with open(os.path.join(OUT_DIR, 'ildn_summary.json'), 'w') as fh:
     json.dump(summary, fh, indent=1, default=str, ensure_ascii=False)
