@@ -15,6 +15,10 @@ AGG_HOURS  any whole number of hours (e.g. 3, 6, 12, 24, 48). Each window length
 
 CALIBRATE = True  additionally applies quantile mapping fitted on the VALIDATION year, so the
                   distribution of predicted intensities matches the observed one (test is never used).
+
+TARGET = 'ildn'   (--target ildn) learns the Israeli network (ILDN) instead of WWLLN: the model still sees
+                  the whole domain, but the loss and the scores use only the cells of ILDN_BOX. Needs
+                  process_ildn.py first. --finetune starts from the WWLLN model (transfer learning).
 """
 import xarray as xr
 import numpy as np
@@ -81,6 +85,13 @@ TEST_MONTHS   = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]   # months of the test y
                                # that are predicted and scored: the whole year, also for a model trained on
                                # Oct–Dec only, so every model is judged on complete test years.
 
+TARGET     = 'wwlln'           # which lightning the model learns (--target):
+                               #   'wwlln' = WWLLN over the whole domain (all runs so far)
+                               #   'ildn'  = the Israeli network ILDN, only in ILDN_BOX (python process_ildn.py first).
+                               #             The model still sees the whole domain; the loss uses the box cells only.
+FINETUNE   = False             # --target ildn only (--finetune): start from the WWLLN model with the same inputs and
+                               #   seed (transfer learning) instead of random weights; learning rate FT_LR
+
 DATA_DIR   = '/home/ec2-user/ML_Thesis_with_DL/data'
 DATA_PATH  = f'{DATA_DIR}/jones_israel_all_years.nc'            # hourly source file
 
@@ -97,6 +108,10 @@ _ap.add_argument('--retrain', action='store_true', help='RETRAIN = True')
 _ap.add_argument('--inputs', choices=['ours', 'burq', 'ours+burq', 'ours+burq+ir'],
                  help="INPUTS: 'ours' (the 8 so far), 'burq' (Burq et al. 2026), 'ours+burq' (12), "
                       "'ours+burq+ir' (12 + cloud-top temperature, 15)")
+_ap.add_argument('--target', choices=['wwlln', 'ildn'],
+                 help="TARGET: 'wwlln' (default) or 'ildn' (the Israeli network; run process_ildn.py first)")
+_ap.add_argument('--finetune', action='store_true',
+                 help='FINETUNE: with --target ildn, start from the WWLLN model of the same inputs and seed')
 _ap.add_argument('--show-test', action='store_true', help='also print the test-year scores (only for the final model)')
 _args, _ = _ap.parse_known_args()
 if _args.lags:
@@ -113,6 +128,10 @@ if _args.retrain:
     RETRAIN = True
 if _args.inputs:
     INPUTS = _args.inputs
+if _args.target:
+    TARGET = _args.target
+if _args.finetune:
+    FINETUNE = True
 SHOW_TEST = bool(_args.show_test)
 if _args.months:
     ACTIVE_MONTHS = sorted(set(_args.months))
@@ -126,15 +145,20 @@ INPUT_TAG  = {'ours': '', 'burq': '_inburq', 'ours+burq': '_inoursburq',
               'ours+burq+ir': '_inoursburqir'}[INPUTS]                            # '' keeps the old file names
 PREP_PATH  = f'{DATA_DIR}/jones_israel_{AGG_HOURS}h_{CACHE_SEASON}{INPUT_TAG}.nc'  # cached aggregated file (one per window length and input set)
 
-# '' for the main run; e.g. '_lags3', '_lags3ctrl', '_train4y', '_seed14', '_lags3_seed14', '_inburq'
-RUN_TAG    = (INPUT_TAG + (f'_lags{N_LAGS}' if N_LAGS > 1 else '') + ('ctrl' if N_LAGS > 1 and LAG_CONTROL else '')
+# '' for the main run; e.g. '_lags3', '_lags3ctrl', '_train4y', '_seed14', '_lags3_seed14', '_inburq',
+# '_inoursburqir_ildnft' (ILDN target, fine-tuned)
+TARGET_TAG = '' if TARGET == 'wwlln' else ('_ildnft' if FINETUNE else '_ildn')
+_OTHER_TAG = ((f'_lags{N_LAGS}' if N_LAGS > 1 else '') + ('ctrl' if N_LAGS > 1 and LAG_CONTROL else '')
               + (f'_train{N_TRAIN_YEARS}y' if N_TRAIN_YEARS else '') + (f'_seed{SEED}' if SEED != 13 else '')
               + (f'_norm{NORM}' if NORM != 'all' else ''))
+RUN_TAG    = INPUT_TAG + TARGET_TAG + _OTHER_TAG
 RUN_NAME   = f'{AGG_HOURS}h_{LOSS}' + ('_jonesnorm' if LOSS == 'mse' and MSE_UNNORM == 'jones' else '') + RUN_TAG
 CKPT_PATH  = f'{DATA_DIR}/unet_{AGG_HOURS}h_{LOSS}{SEASON_TAG}{RUN_TAG}_best.pt'   # same model for both MSE un-normalisations
 OUT_PATH   = f'{DATA_DIR}/unet_{RUN_NAME}_{SEASON}_predictions.nc'
 EXTRA_PATH = f'{DATA_DIR}/unet_{RUN_NAME}_{SEASON}_predictions_extra.nc'  # predictions for EXTRA_PRED_YEARS
 VAL_PRED_PATH = f'{DATA_DIR}/unet_{RUN_NAME}_{SEASON}_predictions_val.nc'  # the validation years (graphs while developing)
+BASE_CKPT_PATH = f'{DATA_DIR}/unet_{AGG_HOURS}h_{LOSS}{SEASON_TAG}{INPUT_TAG}{_OTHER_TAG}_best.pt'  # the WWLLN model
+                                                                       # with the same settings (--finetune, comparison)
 
 LAT_MIN, LAT_MAX = 30.0, 43.0
 LON_MIN, LON_MAX = 10.0, 39.0
@@ -152,6 +176,19 @@ TEST_YEARS    = [2024]         # the final exam: its scores are not printed (--s
 # 2023 for the comparison with the Israeli network (ildn_eval.py). Years without complete inputs
 # (like 2025, no IMERG for Oct–Dec) are skipped automatically. [] = none.
 EXTRA_PRED_YEARS = [2023]
+
+# --target ildn: ILDN (data/ildn_on_era5_grid_{year}.nc, from process_ildn.py) covers 2017-07 → 2020-06 and
+# 2022-11 → 2024-06 (also 2009–2010, which have no input data). Training: the years with ILDN that are not
+# validation/test (2017–2020); validation: ILDN_VAL_YEARS; test: TEST_YEARS (2024, Jan–Jun), as for WWLLN.
+# Inputs are standardised with the WWLLN model's training years (2013–2020), so a fine-tuned model sees its
+# inputs exactly as it did when it learned WWLLN.
+ILDN_VAL_YEARS = [2022, 2023]
+ILDN_BOX       = (30.0, 34.5, 32.0, 36.5)      # lat_min, lat_max, lon_min, lon_max — as in ildn_eval.py
+ILDN_FMT       = f'{DATA_DIR}/ildn_on_era5_grid_{{year}}.nc'
+FT_LR          = 1e-4                          # learning rate for --finetune (10× smaller: adjust, don't relearn)
+WWLLN_NOT_TRAIN = VAL_YEARS + TEST_YEARS + EXCLUDE_YEARS   # years the WWLLN models do not train on
+if TARGET == 'ildn':
+    VAL_YEARS, EXCLUDE_YEARS, EXTRA_PRED_YEARS = ILDN_VAL_YEARS, [2025], []
 
 OUR_INPUTS   = ['precipitation', 'total_totals_index', 'ciwc500',
                 'total_column_cloud_ice_water', 'cape', 'k_index',
@@ -181,6 +218,12 @@ FSS_WINDOW    = 3
 
 if LOSS not in ('poisson', 'mse', 'log_mse'):
     sys.exit(f"LOSS must be 'poisson', 'mse' or 'log_mse' (got {LOSS!r})")
+if TARGET not in ('wwlln', 'ildn'):
+    sys.exit(f"TARGET must be 'wwlln' or 'ildn' (got {TARGET!r})")
+if TARGET == 'ildn' and LOSS != 'poisson':
+    sys.exit("--target ildn needs LOSS = 'poisson' (its loss skips the cells without ILDN data)")
+if FINETUNE and TARGET != 'ildn':
+    sys.exit("--finetune is for --target ildn (start the ILDN model from the WWLLN model)")
 if not (ACTIVE_MONTHS and set(ACTIVE_MONTHS) <= set(range(1, 13))):
     sys.exit(f"ACTIVE_MONTHS must be months 1–12 (got {ACTIVE_MONTHS})")
 if TEST_MONTHS not in (list(ACTIVE_MONTHS), list(range(1, 13))):
@@ -207,7 +250,9 @@ DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
 print(f"Using device: {DEVICE} | LOSS={LOSS}" + (f" ({MSE_UNNORM} un-normalisation)" if LOSS == 'mse' else '')
       + f" | window {AGG_HOURS} h | CALIBRATE={CALIBRATE}"
       + (f" | run tag '{RUN_TAG}'" if RUN_TAG else '') + f" | seed {SEED}"
-      + f" | inputs standardised {'over all months' if NORM == 'all' else 'per month'}", flush=True)
+      + f" | inputs standardised {'over all months' if NORM == 'all' else 'per month'}"
+      + (f" | target ILDN, box {ILDN_BOX}" + (', fine-tuned from the WWLLN model' if FINETUNE else ', from scratch')
+         if TARGET == 'ildn' else ''), flush=True)
 random.seed(SEED); np.random.seed(SEED); torch.manual_seed(SEED)
 
 
@@ -310,11 +355,45 @@ n_lon = (ds.sizes['lon'] // 4) * 4
 ds = ds.isel(lat=slice(0, n_lat), lon=slice(0, n_lon))
 print(f"Grid {n_lat}×{n_lon}, {ds.sizes['time']} time steps", flush=True)
 
+# --target ildn: 'ltg' becomes ILDN strokes per window in ILDN_BOX, NaN elsewhere and in windows without ILDN
+MASKED = TARGET == 'ildn'         # the loss and the scores use only the cells with a target (the box)
+BI = np.where((ds.lat.values >= ILDN_BOX[0] - 1e-6) & (ds.lat.values <= ILDN_BOX[1] + 1e-6))[0]
+BJ = np.where((ds.lon.values >= ILDN_BOX[2] - 1e-6) & (ds.lon.values <= ILDN_BOX[3] + 1e-6))[0]
+crop = (lambda a: a[:, BI][:, :, BJ]) if MASKED else (lambda a: a)      # (time, lat, lon) → the scored cells
+if MASKED:
+    _parts = []
+    for _y in sorted(set(ds.time.dt.year.values.tolist())):
+        _p = ILDN_FMT.format(year=_y)
+        if not os.path.exists(_p):
+            continue
+        with xr.open_dataset(_p) as _f:
+            _c = _f['lightning_count'].astype('float32').load()
+            _a = _f['data_available'].astype('float32').load()
+        _rs = f'{AGG_HOURS}h'
+        _parts.append(_c.resample(time=_rs).sum().where(_a.resample(time=_rs).sum() == AGG_HOURS))   # whole windows only
+    if not _parts:
+        sys.exit(f"No ILDN files like {ILDN_FMT.format(year='YYYY')} — run python process_ildn.py first")
+    _il = (xr.concat(_parts, dim='time').reindex(time=ds.time.values)
+           .reindex(lat=ds.lat.values, lon=ds.lon.values, method='nearest', tolerance=0.01)
+           .transpose('time', 'lat', 'lon').values)
+    _box = np.zeros((n_lat, n_lon), bool)
+    _box[np.ix_(BI, BJ)] = True
+    _il[:, ~_box] = np.nan
+    ds['ltg'] = xr.DataArray(_il.astype('float32'), dims=('time', 'lat', 'lon'),
+                             coords={'time': ds.time, 'lat': ds.lat, 'lon': ds.lon})
+    has_target = np.isfinite(crop(_il)).all(axis=(1, 2))                  # windows ILDN covers
+    _yy = ds.time.dt.year.values
+    print(f"ILDN target: box {len(BI)}×{len(BJ)} cells; windows with ILDN data per year: "
+          + ', '.join(f"{y} {int(has_target[_yy == y].sum())}" for y in sorted(set(_yy[has_target].tolist()))),
+          flush=True)
+
 # ── 2. Year-based split ────────────────────────────────────────────────────────
 assert not set(EXCLUDE_YEARS) & set(VAL_YEARS + TEST_YEARS), "excluded year also in val/test"
 years     = ds.time.dt.year.values
 months    = ds.time.dt.month.values
 keep      = ~np.isin(years, EXCLUDE_YEARS)
+if MASKED:
+    keep &= has_target                               # --target ildn: only windows ILDN covers
 in_train_m = np.isin(months, ACTIVE_MONTHS)          # training and validation: ACTIVE_MONTHS
 in_test_m  = np.isin(months, TEST_MONTHS)            # test (and extra) years: TEST_MONTHS (the whole year)
 idx_val   = np.where(keep & np.isin(years, VAL_YEARS) & in_train_m)[0]
@@ -356,7 +435,7 @@ for v in LOG_USED:
 if LOG_TARGET:
     ds_model['ltg'] = np.log1p(ds_model['ltg'].clip(min=0))
 else:
-    ds_model['ltg'] = ds_model['ltg'].clip(min=0).fillna(0)
+    ds_model['ltg'] = ds_model['ltg'].clip(min=0) if MASKED else ds_model['ltg'].clip(min=0).fillna(0)
 
 X_tr, X_va, X_te = (ds_model[feature_name].isel(time=i) for i in (idx_train, idx_val, idx_test))
 y_tr, y_va       = (ds_model[output_name].isel(time=i)  for i in (idx_train, idx_val))
@@ -366,6 +445,8 @@ y_tr, y_va       = (ds_model[output_name].isel(time=i)  for i in (idx_train, idx
 #   NORM = 'month' a mean/std per calendar month; for months the model is not trained on (Oct–Dec model
 #                  tested on the whole year) they come from the training years' inputs in those months
 _tr_years = sorted(set(years[idx_train].tolist()))
+if MASKED:                          # --target ildn: the WWLLN models' training years, as the model fine-tuned from
+    _tr_years = sorted(y for y in set(years.tolist()) if y not in WWLLN_NOT_TRAIN)
 X_stats = ds_model[feature_name].isel(time=np.where(np.isin(years, _tr_years))[0])
 
 def _every_month(by_month, overall):
@@ -393,9 +474,10 @@ def zscore_X(d):
 def zscore_y(d):
     return ((d.groupby('time.month') - train_y_mean).groupby('time.month') / train_y_std).fillna(0)
 
-def to_tensor(d):
+def to_tensor(d, keep_nan=False):
     arr = np.moveaxis(np.array(d.to_array()), 0, -1)
-    arr = np.nan_to_num(arr, nan=0.0)
+    if not keep_nan:
+        arr = np.nan_to_num(arr, nan=0.0)
     return torch.tensor(arr, dtype=torch.float32).permute(0, 3, 1, 2)
 
 if N_LAGS == 1:
@@ -412,7 +494,7 @@ else:
         return torch.cat([Z_all[src[:, k]] for k in range(N_LAGS)], dim=1)
     tr_X_tensor, val_X_tensor, test_X_tensor = (stack_lags(i) for i in (idx_train, idx_val, idx_test))
 if LOSS == 'poisson':
-    tr_y_tensor, val_y_tensor = to_tensor(y_tr), to_tensor(y_va)          # raw counts
+    tr_y_tensor, val_y_tensor = to_tensor(y_tr, MASKED), to_tensor(y_va, MASKED)   # raw counts (NaN = no target)
 else:
     tr_y_tensor, val_y_tensor = to_tensor(zscore_y(y_tr)), to_tensor(zscore_y(y_va))
 
@@ -452,15 +534,39 @@ model = SimpleCNN(len(feature_name) * N_LAGS, n_lat, n_lon).to(DEVICE)
 if LOSS == 'poisson':
     # Start from the domain-mean rate so early training isn't spent learning the overall level
     with torch.no_grad():
-        model.outputs[0].bias.fill_(math.log(max(float(tr_y_tensor.mean()), 1e-3)))
+        model.outputs[0].bias.fill_(math.log(max(float(torch.nanmean(tr_y_tensor)), 1e-3)))
     # full=True adds the log(y!) term: constant w.r.t. the model (same gradients, same training),
     # but makes the loss a true negative log-likelihood (≥ 0) instead of an arbitrary-offset negative number
     _poisson = nn.PoissonNLLLoss(log_input=True, full=True)
-    criterion = lambda out, y: _poisson(out.clamp(-20, 12), y)
+    if MASKED:                                   # only the cells with ILDN data (the box) count
+        def criterion(out, y):
+            m = torch.isfinite(y)
+            return _poisson(out.clamp(-20, 12)[m], y[m])
+    else:
+        criterion = lambda out, y: _poisson(out.clamp(-20, 12), y)
 else:
     criterion = nn.MSELoss()
 
-optimizer = optim.Adam(model.parameters(), lr=LR)
+LR_USED = LR
+BASE_TRAINED_AT = None
+if FINETUNE:
+    if not (os.path.exists(BASE_CKPT_PATH) and os.path.exists(BASE_CKPT_PATH + '.json')):
+        _opt = ' '.join(([f'--inputs {INPUTS}'] if INPUTS != 'ours' else []) + ([f'--seed {SEED}'] if SEED != 13 else []))
+        sys.exit(f"--finetune: the WWLLN model {os.path.basename(BASE_CKPT_PATH)} is not there — train it first: "
+                 f"python train_unet.py {_opt}")
+    _bm = json.load(open(BASE_CKPT_PATH + '.json'))
+    _diff = [k for k, v in (('features', list(feature_name)), ('n_lags', N_LAGS), ('norm', NORM),
+                            ('agg_hours', AGG_HOURS), ('loss', LOSS), ('train_years', _tr_years))
+             if _bm.get(k) != v]
+    if _diff:
+        sys.exit(f"--finetune: the WWLLN model {os.path.basename(BASE_CKPT_PATH)} was made with other settings "
+                 f"({_diff}); retrain it first")
+    model.load_state_dict(torch.load(BASE_CKPT_PATH, map_location=DEVICE))
+    BASE_TRAINED_AT = _bm.get('trained_at')
+    LR_USED = FT_LR
+    print(f"Fine-tuning: starting from {os.path.basename(BASE_CKPT_PATH)} (trained {BASE_TRAINED_AT}), "
+          f"learning rate {LR_USED:g}", flush=True)
+optimizer = optim.Adam(model.parameters(), lr=LR_USED)
 
 # ── 5. Training ────────────────────────────────────────────────────────────────
 def train(model, train_inputs, train_targets, val_inputs, val_targets):
@@ -515,9 +621,11 @@ run_meta = {'train_years': TRAIN_YEARS, 'val_years': list(VAL_YEARS), 'test_year
             'log_features': list(LOG_USED), 'agg_hours': AGG_HOURS, 'months': list(ACTIVE_MONTHS),
             'test_months': list(TEST_MONTHS), 'norm': NORM, 'n_lags': N_LAGS, 'lag_control': bool(LAG_CONTROL),
             'hyperparams': {'seed': SEED, 'batch_size': BATCH_SIZE, 'max_epochs': EPOCHS, 'patience': PATIENCE,
-                            'lr': LR, 'grad_clip': GRAD_CLIP},
+                            'lr': LR_USED, 'grad_clip': GRAD_CLIP},
             'model': {'name': type(model).__name__, 'source_md5': _model_md5,
-                      'n_params': sum(p.numel() for p in model.parameters())}}
+                      'n_params': sum(p.numel() for p in model.parameters())},
+            'target': TARGET, 'init': 'finetune' if FINETUNE else 'scratch', 'finetuned_from': BASE_TRAINED_AT,
+            'ildn_box': list(ILDN_BOX) if MASKED else None, 'norm_years': _tr_years}
 
 if RETRAIN or not os.path.exists(CKPT_PATH):
     run_meta['training'] = train(model, tr_X_tensor, tr_y_tensor, val_X_tensor, val_y_tensor)
@@ -535,7 +643,8 @@ else:
                  f"validation/test years (data leakage). Set RETRAIN = True.")
     changed = [k for k in ('train_years', 'features', 'loss', 'log_features', 'agg_hours', 'months')
                if saved_meta.get(k) != run_meta[k]]
-    changed += [k for k, default in (('n_lags', 1), ('lag_control', False), ('norm', 'month'))   # older passports
+    changed += [k for k, default in (('n_lags', 1), ('lag_control', False), ('norm', 'month'),   # older passports
+                                     ('target', 'wwlln'), ('init', 'scratch'), ('finetuned_from', None))
                 if saved_meta.get(k, default) != run_meta[k]]
     if changed:
         sys.exit(f"Refusing to reuse {CKPT_PATH}: settings changed since it was trained ({changed}). "
@@ -586,10 +695,10 @@ def fit_quantile_map(pred, obs):
     return qp, qo
 
 if CALIBRATE:
-    qp, qo = fit_quantile_map(pred_val_raw, obs_counts_val.values)
+    qp, qo = fit_quantile_map(crop(pred_val_raw), crop(obs_counts_val.values))
     pred_test = np.interp(pred_test_raw, qp, qo).reshape(pred_test_raw.shape)
-    print(f"Quantile mapping fitted on {VAL_YEARS}: "
-          f"val mean pred {pred_val_raw.mean():.3f} → obs {np.nanmean(obs_counts_val.values):.3f}", flush=True)
+    print(f"Quantile mapping fitted on {VAL_YEARS}" + (' (ILDN box)' if MASKED else '') + ": "
+          f"val mean pred {crop(pred_val_raw).mean():.3f} → obs {np.nanmean(crop(obs_counts_val.values)):.3f}", flush=True)
 else:
     pred_test = pred_test_raw
 
@@ -628,7 +737,9 @@ def save_predictions(path, pred, pred_raw, obs, extra_attrs=None):
         'fss_threshold': FSS_THRESHOLD, 'fss_window': FSS_WINDOW,
         'hyperparams': json.dumps(run_meta['hyperparams']), 'model': json.dumps(run_meta['model']),
         'training': json.dumps(run_meta.get('training')), 'run_tag': RUN_TAG, 'seed': SEED,
-        'n_lags': N_LAGS, 'lag_control': int(LAG_CONTROL), **(extra_attrs or {})})
+        'n_lags': N_LAGS, 'lag_control': int(LAG_CONTROL), 'target': TARGET,
+        **({'ildn_box': json.dumps(list(ILDN_BOX)), 'init': 'finetune' if FINETUNE else 'scratch'} if MASKED else {}),
+        **(extra_attrs or {})})
     ds_out.to_netcdf(path)
     print(f"Saved → {path}", flush=True)
 
@@ -655,7 +766,7 @@ elif os.path.exists(EXTRA_PATH):
     os.remove(EXTRA_PATH)          # don't leave predictions from an older model lying around
 
 # ── 9. Metrics (raw and calibrated) ────────────────────────────────────────────
-obs_np = np.nan_to_num(obs_counts_test.values.astype('float32'))
+obs_np = crop(np.nan_to_num(obs_counts_test.values.astype('float32')))     # --target ildn: the box only
 
 def compute_fss(obs, pred, threshold=FSS_THRESHOLD, window_size=FSS_WINDOW):
     ob = (obs >= threshold).astype(float); pb = (pred >= threshold).astype(float)
@@ -700,11 +811,12 @@ pred_val = np.interp(pred_val_raw, qp, qo).reshape(pred_val_raw.shape) if CALIBR
 save_predictions(VAL_PRED_PATH, pred_val, pred_val_raw, obs_counts_val,
                  {'role': 'validation', 'scored_years': json.dumps(VAL_YEARS),
                   'note': 'validation years: used for early stopping and calibration (graphs: thesis_figures.py --val)'})
-obs_val_np = np.nan_to_num(obs_counts_val.values.astype('float32'))
+obs_val_np = crop(np.nan_to_num(obs_counts_val.values.astype('float32')))   # --target ildn: the box only
 vt = pd.DatetimeIndex(obs_counts_val.time.values)
-fv = {w: fss_windows(obs_val_np, pred_val, w) for w in (1, 3, 5)}
+fv = {w: fss_windows(obs_val_np, crop(pred_val), w) for w in (1, 3, 5)}
 print(f"\n{'='*66}\n  VALIDATION  {VAL_YEARS}  — FSS of the {'calibrated' if CALIBRATE else 'raw'} output, ≥ "
-      f"{FSS_THRESHOLD:g} stroke per {AGG_HOURS} h\n  (choose settings on these numbers; the test year stays unseen)"
+      f"{FSS_THRESHOLD:g} stroke per {AGG_HOURS} h" + (f"\n  truth: ILDN ground strokes in the box {ILDN_BOX}" if MASKED else '')
+      + f"\n  (choose settings on these numbers; the test year stays unseen)"
       f"\n{'='*66}\n            1×1      3×3  (95% CI)          5×5")
 val_rows = {}
 for label, sel in [(str(y), vt.year == y) for y in VAL_YEARS] + ([('both', np.ones(len(vt), bool))]
@@ -719,10 +831,44 @@ if len(set(vt.month)) > 4:
                                            for n, ms in seasons if np.isin(vt.month, ms).any()))
     # frequency bias: lightning cells (≥ threshold) predicted ÷ observed. 1 = the right number of events;
     # > 1 too many (false alarms), < 1 too few (misses). FSS drops when this is far from 1.
-    _ob, _pr = obs_val_np >= FSS_THRESHOLD, pred_val >= FSS_THRESHOLD
+    _ob, _pr = obs_val_np >= FSS_THRESHOLD, crop(pred_val) >= FSS_THRESHOLD
     print("  lightning cells predicted ÷ observed (1 = right number):  " + '   '.join(
         f"{n} {_pr[np.isin(vt.month, ms)].sum() / max(_ob[np.isin(vt.month, ms)].sum(), 1):.2f}"
         for n, ms in seasons if np.isin(vt.month, ms).any()))
+if MASKED:
+    # by storm size: windows grouped by ILDN strokes in the box (small events are the hardest)
+    _tot = obs_val_np.sum(axis=(1, 2))
+    _bins = [(1, 10, '1–9'), (10, 100, '10–99'), (100, 1000, '100–999'), (1000, np.inf, '≥1000')]
+    def _by_size(f3):
+        return '   '.join(f"{lab} {np.nanmean(f3[(_tot >= a) & (_tot < b)]):.3f}" if ((_tot >= a) & (_tot < b)).any()
+                          else f"{lab} –" for a, b, lab in _bins)
+    print("  3×3 by storm size (ILDN strokes in the box):  " + _by_size(fv[3]))
+    print("     windows per size:                         " + '   '.join(
+        f"{lab} {int(((_tot >= a) & (_tot < b)).sum())}" for a, b, lab in _bins))
+    # the same scores for the WWLLN model (not trained on ILDN), quantile-mapped to ILDN the same way
+    if os.path.exists(BASE_CKPT_PATH) and os.path.exists(BASE_CKPT_PATH + '.json'):
+        _bm = json.load(open(BASE_CKPT_PATH + '.json'))
+        if _bm.get('features') == list(feature_name) and _bm.get('n_lags', 1) == N_LAGS:
+            _base = SimpleCNN(len(feature_name) * N_LAGS, n_lat, n_lon).to(DEVICE)
+            _base.load_state_dict(torch.load(BASE_CKPT_PATH, map_location=DEVICE))
+            _base.eval()
+            with torch.no_grad():
+                _braw = torch.cat([_base(val_X_tensor[i:i + BATCH_SIZE].to(DEVICE)).cpu()
+                                   for i in range(0, len(val_X_tensor), BATCH_SIZE)]).numpy().squeeze(1)
+            _braw = to_counts(_braw, obs_counts_val)
+            if CALIBRATE:
+                _bq = fit_quantile_map(crop(_braw), crop(obs_counts_val.values))
+                _braw = np.interp(_braw, *_bq).reshape(_braw.shape)
+            _fb = {w: fss_windows(obs_val_np, crop(_braw), w) for w in (1, 3, 5)}
+            print(f"  For comparison — the WWLLN model {os.path.basename(BASE_CKPT_PATH)} (no ILDN training), "
+                  f"same windows and scoring:")
+            print(f"  {'both':6s}   " + '    '.join(f"{np.nanmean(_fb[w]):.3f}" for w in (1, 3)) + ' ' * 22
+                  + f"{np.nanmean(_fb[5]):.3f}")
+            print("  3×3 by storm size (ILDN strokes in the box):  " + _by_size(_fb[3]))
+        else:
+            print(f"  ({os.path.basename(BASE_CKPT_PATH)} has other inputs — no WWLLN-model comparison)")
+    else:
+        print(f"  (no WWLLN model {os.path.basename(BASE_CKPT_PATH)} — no comparison line)")
 print(f"{'='*66}", flush=True)
 
 # one line per run in data/validation_log.csv, so experiments can be compared later
@@ -740,9 +886,9 @@ print(f"  (added to {_log})", flush=True)
 
 if SHOW_TEST:
     print(f"\n{'='*58}\n  TEST SET  {TEST_YEARS}  — LOSS={LOSS}\n{'='*58}")
-    report(pred_test_raw, 'raw model output')
+    report(crop(pred_test_raw), 'raw model output')
     if CALIBRATE:
-        report(pred_test, 'quantile-mapped')
+        report(crop(pred_test), 'quantile-mapped')
     print(f"{'='*58}", flush=True)
 else:
     print(f"\n  Test year(s) {TEST_YEARS}: predictions saved, scores not shown. Print them once, with the final "
