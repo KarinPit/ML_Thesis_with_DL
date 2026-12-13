@@ -137,7 +137,11 @@ NICE = {'precipitation': 'Precipitation (IMERG)', 'total_totals_index': 'Total T
         'cape': 'CAPE', 'k_index': 'K index', 'total_column_cloud_liquid_water': 'Total column cloud liquid',
         'lsm': 'Land–sea mask', 'rh': 'Relative humidity', 'shear': 'Wind shear', 't2m': '2-m temperature',
         'wcd': 'Warm cloud depth', 'relative_humidity': 'Relative humidity',
-        'total_column_water_vapour': 'Total column water vapour'}
+        'total_column_water_vapour': 'Total column water vapour',
+        'cp': 'Convective precipitation (ERA5)', 'mu_li': 'Most-unstable lifted index',
+        'mu_mixr': 'Most-unstable mixing ratio', 'rh_500_850': 'Mean RH 850–500 hPa',
+        'tb_mean': 'Cloud-top temperature, mean', 'tb_min': 'Cloud-top temperature, coldest',
+        'cold_frac': 'Share of cloud tops < 235 K'}
 SOURCE = {   # T1: dataset, units, native resolution
     'precipitation': ('IMERG (NASA GPM)', 'mm h⁻¹', '0.1°, 30 min'),
     'total_totals_index': ('ERA5', 'K', '0.25°, 1 h'),
@@ -147,6 +151,13 @@ SOURCE = {   # T1: dataset, units, native resolution
     'k_index': ('ERA5', 'K', '0.25°, 1 h'),
     'total_column_cloud_liquid_water': ('ERA5', 'kg m⁻²', '0.25°, 1 h'),
     'lsm': ('ERA5', '0–1', '0.25°'),
+    'cp': ('ERA5', 'mm h⁻¹', '0.25°, 1 h'),
+    'mu_li': ('from ERA5 (T, q on 16 levels)', 'K', '0.25°, 1 h'),
+    'mu_mixr': ('from ERA5 (T, q on 16 levels)', 'g kg⁻¹', '0.25°, 1 h'),
+    'rh_500_850': ('from ERA5', '%', '0.25°, 1 h'),
+    'tb_mean': ('GPM_MERGIR (infrared)', 'K', '4 km, one image per hour'),
+    'tb_min': ('GPM_MERGIR (infrared)', 'K', '4 km, one image per hour'),
+    'cold_frac': ('GPM_MERGIR (infrared)', '0–1', '4 km, one image per hour'),
 }
 
 # figure sizes (inches): AGU/AMS single column ≈ 3.5, full width ≈ 7.2
@@ -670,21 +681,23 @@ def F2_pipeline(D):
     ny, nx = p.sizes['lat'], p.sizes['lon']
     agg = D.agg
     n_imerg = sum(SOURCE.get(v, ('',))[0].startswith('IMERG') for v in feats)
-    src = f"ERA5 ({len(feats) - n_imerg})" + (' + IMERG rain' if n_imerg else '')
+    n_ir = sum(SOURCE.get(v, ('',))[0].startswith('GPM_MERGIR') for v in feats)
+    src = (f"ERA5 ({len(feats) - n_imerg - n_ir})" + (', IMERG rain' if n_imerg else '')
+           + (f',\ncloud tops ({n_ir})' if n_ir else ''))
     fig, ax = plt.subplots(figsize=(W2, 2.0))
     ax.set_xlim(0, 100); ax.set_ylim(0, 36); ax.axis('off')
     boxes = [
         (1, 'Inputs', f"{len(feats)} fields, {agg}-h means\n{src}\n{ny} × {nx} cells, 0.25°", '#E8F1F8'),
         (21, 'U-Net', 'encoder–decoder\nchannels 32, 16, 8,\n16, 32', '#FBE9E1'),
         (41, 'Poisson rate', 'λ = expected strokes\nper cell per window\nP(≥1) = 1 − e$^{-λ}$', '#FBE9E1'),
-        (61, 'Calibration', f"quantile mapping\nfitted on the\nvalidation year {', '.join(map(str, D.A.get('val_years') or []))}", '#EEEEEE'),
+        (61, 'Calibration', f"quantile mapping\nfitted on the\nvalidation years\n{', '.join(map(str, D.A.get('val_years') or []))}", '#EEEEEE'),
         (81, 'Lightning map', f"strokes per cell\nper {agg} h", '#E8F1F8'),
     ]
     for x, title, body, fc in boxes:
         ax.add_patch(mpatches.FancyBboxPatch((x, 14), 17, 20, boxstyle='round,pad=0.4,rounding_size=1.5',
                                              fc=fc, ec='0.35', lw=0.8))
         ax.text(x + 8.5, 30.5, title, ha='center', va='center', fontsize=8, fontweight='bold')
-        ax.text(x + 8.5, 22, body, ha='center', va='center', fontsize=6.6, linespacing=1.3)
+        ax.text(x + 8.5, 21.3, body, ha='center', va='center', fontsize=6.4, linespacing=1.2)
     for x in (18.5, 38.5, 58.5, 78.5):
         ax.annotate('', xy=(x + 2.2, 24), xytext=(x, 24), arrowprops=dict(arrowstyle='-|>', color='0.25', lw=1))
     ax.add_patch(mpatches.FancyBboxPatch((33, 1), 25, 7, boxstyle='round,pad=0.4,rounding_size=1.5',
@@ -1535,11 +1548,13 @@ def T1_data(D):
     rows = [[NICE.get(v, v), SOURCE.get(v, ('?', '?', '?'))[0], SOURCE.get(v, ('?', '?', '?'))[1],
              SOURCE.get(v, ('?', '?', '?'))[2], 'yes' if v in logf else 'no'] for v in feats]
     rows.append(['Lightning strokes (target)', 'WWLLN', f'strokes per cell per {D.agg} h', 'stroke locations', '–'])
-    rows.append(['Lightning strokes (independent check)', 'ILDN', 'strokes', 'stroke locations', '–'])
+    rows.append(['Lightning strokes (independent check)', 'ILDN (ground strokes)', 'strokes per cell per hour',
+                 'stroke locations', '–'])
     df = pd.DataFrame(rows, columns=['Variable', 'Source', 'Units', 'Native resolution', 'Log-transformed'])
     write_table('T1_data_sources', df,
                 f"Data used in this study. All inputs are averaged over {D.agg}-h windows on the 0.25° ERA5 grid; "
-                "IMERG precipitation is regridded to that grid.")
+                "IMERG precipitation is regridded to that grid, and the 4-km infrared brightness temperatures are "
+                "summarised per 0.25° cell (mean, coldest pixel, share of pixels colder than 235 K).")
 
 
 def T2_model(D):
