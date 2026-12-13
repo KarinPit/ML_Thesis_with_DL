@@ -67,6 +67,9 @@
     "spearman_box_total": 0.6299,
     "auc_active_window": 0.6406,
     "fss_freq_matched": 0.1576,
+    "fss_fm_1": 0.1198,
+    "fss_fm_5": 0.1719,
+    "fss_fm_9": 0.1877,
     "fss_ge1": 0.1571,
     "map_spearman": 0.3329,
     "ratio_to_ildn": 0.3654
@@ -77,6 +80,9 @@
     "spearman_box_total": 0.7252,
     "auc_active_window": 0.705,
     "fss_freq_matched": 0.265,
+    "fss_fm_1": 0.2078,
+    "fss_fm_5": 0.2791,
+    "fss_fm_9": 0.3024,
     "fss_ge1": 0.265,
     "map_spearman": 0.3603,
     "ratio_to_ildn": 0.5613
@@ -87,6 +93,9 @@
     "spearman_box_total": 0.5323,
     "auc_active_window": 0.6907,
     "fss_freq_matched": 0.1695,
+    "fss_fm_1": 0.1248,
+    "fss_fm_5": 0.1903,
+    "fss_fm_9": 0.2208,
     "fss_ge1": 0.1682,
     "map_spearman": 0.484,
     "ratio_to_ildn": 0.2509
@@ -97,6 +106,9 @@
     "spearman_box_total": 0.14,
     "auc_active_window": 0.525,
     "fss_freq_matched": 0.0366,
+    "fss_fm_1": 0.0231,
+    "fss_fm_5": 0.0458,
+    "fss_fm_9": 0.0676,
     "fss_ge1": 0.0723,
     "map_spearman": 0.1067,
     "ratio_to_ildn": 0.4245
@@ -106,6 +118,176 @@
     "windows": 696,
     "active_windows": 415,
     "cell_event_rate": 0.0384
+   },
+   "_by_size": {
+    "U-Net": {
+     "1-9": {
+      "windows": 217,
+      "ildn_strokes": 671,
+      "fss": 0.0022824794374555687
+     },
+     "10-99": {
+      "windows": 89,
+      "ildn_strokes": 3191,
+      "fss": 0.059287000405835205
+     },
+     "100-999": {
+      "windows": 56,
+      "ildn_strokes": 21571,
+      "fss": 0.37672206927607726
+     },
+     ">=1000": {
+      "windows": 53,
+      "ildn_strokes": 253247,
+      "fss": 0.7296934438572189
+     }
+    },
+    "WWLLN": {
+     "1-9": {
+      "windows": 217,
+      "ildn_strokes": 671,
+      "fss": 0.022289602414088998
+     },
+     "10-99": {
+      "windows": 89,
+      "ildn_strokes": 3191,
+      "fss": 0.2444051027800323
+     },
+     "100-999": {
+      "windows": 56,
+      "ildn_strokes": 21571,
+      "fss": 0.6830671974927495
+     },
+     ">=1000": {
+      "windows": 53,
+      "ildn_strokes": 253247,
+      "fss": 0.8713925688285367
+     }
+    },
+    "R14 (CAPE×P)": {
+     "1-9": {
+      "windows": 217,
+      "ildn_strokes": 671,
+      "fss": 0.008430791102011158
+     },
+     "10-99": {
+      "windows": 89,
+      "ildn_strokes": 3191,
+      "fss": 0.10112646352675993
+     },
+     "100-999": {
+      "windows": 56,
+      "ildn_strokes": 21571,
+      "fss": 0.4375562609144659
+     },
+     ">=1000": {
+      "windows": 53,
+      "ildn_strokes": 253247,
+      "fss": 0.7535744135983867
+     }
+    },
+    "Climatology": {
+     "1-9": {
+      "windows": 217,
+      "ildn_strokes": 671,
+      "fss": 0.0036039574582466326
+     },
+     "10-99": {
+      "windows": 89,
+      "ildn_strokes": 3191,
+      "fss": 0.03157898307102022
+     },
+     "100-999": {
+      "windows": 56,
+      "ildn_strokes": 21571,
+      "fss": 0.1333540228310445
+     },
+     ">=1000": {
+      "windows": 53,
+      "ildn_strokes": 253247,
+      "fss": 0.13518196667905982
+     }
+    }
+   }
+  },
+  "_wwlln_truth": {
+   "U-Net box 2023": {
+    "windows": 696,
+    "active_windows": 178,
+    "spearman_box_total": 0.8159,
+    "auc_active_window": 0.8206,
+    "fss_freq_matched": 0.4428,
+    "fss_fm_1": 0.3549,
+    "fss_fm_5": 0.4696,
+    "fss_fm_9": 0.4872,
+    "fss_ge1": 0.442,
+    "map_spearman": 0.8729,
+    "ratio_to_ildn": 0.651
+   },
+   "U-Net box val 2021–22": {
+    "windows": 1331,
+    "active_windows": 302,
+    "spearman_box_total": 0.8335,
+    "auc_active_window": 0.8414,
+    "fss_freq_matched": 0.4704,
+    "fss_fm_1": 0.3753,
+    "fss_fm_5": 0.4987,
+    "fss_fm_9": 0.5234,
+    "fss_ge1": 0.4693,
+    "map_spearman": 0.8293,
+    "ratio_to_ildn": 0.8057
+   },
+   "U-Net domain 2023": {
+    "windows": 696,
+    "active_windows": 651,
+    "spearman_box_total": 0.9065,
+    "auc_active_window": 0.9661,
+    "fss_freq_matched": 0.6569,
+    "fss_fm_1": 0.5093,
+    "fss_fm_5": 0.699,
+    "fss_fm_9": 0.7338,
+    "fss_ge1": 0.656,
+    "map_spearman": 0.8615,
+    "ratio_to_ildn": 0.9548
+   },
+   "U-Net domain val 2021–22": {
+    "windows": 1331,
+    "active_windows": 1265,
+    "spearman_box_total": 0.9194,
+    "auc_active_window": 0.9194,
+    "fss_freq_matched": 0.609,
+    "fss_fm_1": 0.4694,
+    "fss_fm_5": 0.6493,
+    "fss_fm_9": 0.6819,
+    "fss_ge1": 0.6085,
+    "map_spearman": 0.9022,
+    "ratio_to_ildn": 0.9996
+   },
+   "CAPE×P box 2023": {
+    "windows": 696,
+    "active_windows": 178,
+    "spearman_box_total": 0.6922,
+    "auc_active_window": 0.9476,
+    "fss_freq_matched": 0.323,
+    "fss_fm_1": 0.2484,
+    "fss_fm_5": 0.3487,
+    "fss_fm_9": 0.3771,
+    "fss_ge1": 0.3236,
+    "map_spearman": 0.807,
+    "ratio_to_ildn": 0.4469
+   },
+   "CAPE×P box val 2021–22": {
+    "windows": 1331,
+    "active_windows": 302,
+    "spearman_box_total": 0.6775,
+    "auc_active_window": 0.9564,
+    "fss_freq_matched": 0.3764,
+    "fss_fm_1": 0.2937,
+    "fss_fm_5": 0.4046,
+    "fss_fm_9": 0.432,
+    "fss_ge1": 0.3774,
+    "map_spearman": 0.8173,
+    "ratio_to_ildn": 0.5702
    }
   }
  }
