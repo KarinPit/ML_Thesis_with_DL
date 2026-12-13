@@ -11,7 +11,6 @@ import thesis_figures.common as C
 
 MODULES = {
     'F1': 'f01_lightning_climatology',
-    'F1B': 'f01b_climatology_ildn_area',
     'F2': 'f02_pipeline',
     'F3': 'f03_ablation',
     'F4': 'f04_fss_vs_scale',

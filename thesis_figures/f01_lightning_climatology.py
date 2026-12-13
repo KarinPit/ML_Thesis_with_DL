@@ -1,5 +1,6 @@
 """
-Figure 1: mean WWLLN lightning stroke density (Jones et al. 2026, Fig. 1 style)
+Figure 1: mean WWLLN lightning stroke density (Jones et al. 2026, Fig. 1 style), two maps side by side:
+(a) the whole study domain, (b) the ILDN case-study area around Israel, with one colour bar for both.
 
 Run just this item (on EC2, from the repo folder):
     python -m thesis_figures.f01_lightning_climatology [--pred FILE] [--val] …   (same options as python -m thesis_figures)
@@ -11,84 +12,28 @@ from thesis_figures.common import *    # noqa: F401,F403  settings, data loading
 import thesis_figures.common as C      # run-time settings: C.MONTHS, C.VAL_MODE, C.OUT_DIR
 
 
-# F01: lightning climatology map in the style of Jones et al. (2026), Fig. 1
-F1_YEARS     = 'all'          # 'all' = every year in the data (complete 12-h windows); 'train' = training years only
-F1_CMAP      = 'rainbow'      # Jones et al. use 'rainbow'. AGU asks authors to avoid rainbow colour maps:
+# ── Settings ──────────────────────────────────────────────────────────────────────────────────────
+F1_YEARS       = 'all'        # 'all' = every year in the data (complete 12-h windows); 'train' = training years only
+F1_CMAP        = 'rainbow'    # Jones et al. use 'rainbow'. AGU asks authors to avoid rainbow colour maps:
                               # 'plasma', 'viridis', 'magma' … are perceptually uniform and colour-blind safe
-F1_TITLE     = 'Lightning Climatology'   # title above the map, as in Jones et al. ('' = no title)
+F1_TITLE       = 'Lightning Climatology'   # one title above both maps, as in Jones et al. ('' = no title)
 F1_TITLE_YEARS = True         # add the years of the data to the title: 'Lightning Climatology (2013–2024)'
-F1_TICK_STEP = 3              # degrees between latitude / longitude ticks
-F1_ILDN_BOX  = False          # also outline the ILDN comparison box
+F1_AREA_B      = ILDN_BOX     # (b): lat_min, lat_max, lon_min, lon_max — the ILDN case-study area (common.py)
+F1_BOX_ON_A    = True         # outline area (b) on map (a) with a dashed box
+F1_TICK_STEP   = (3, 1)       # degrees between ticks on (a) and on (b)
+F1_COAST       = ('50m', '10m')   # Natural Earth detail of coastlines / borders on (a) and (b)
+F1_WIDTH       = W2           # figure width (inches): full page width
+F1_CBAR_LABEL  = 'strokes/(km$^2$·yr)'
 
-
-def climatology_map(field, lats, lons, cmap=F1_CMAP, title=F1_TITLE, step=F1_TICK_STEP, box=None,
-                     cbar_label='strokes/(km$^2$·yr)', lsm=None, limits=None, figsize=None, coast_scale='50m'):
-    """Mean lightning map styled after Jones et al. (2026), Fig. 1: plain-degree ticks with 'latitude' /
-    'longitude' axis labels, black coastlines and borders, and a log colour bar of whole decades as tall as the
-    map, with minor ticks. Values below the lowest decade (and cells with no strokes) get the lowest colour.
-    limits = (low, high) of the colour bar (default: the whole decades around the data); figsize in inches
-    (default: full page width); coast_scale = Natural Earth detail ('50m', or '10m' for small areas)."""
-    ext = [lons.min() - 0.125, lons.max() + 0.125, lats.min() - 0.125, lats.max() + 0.125]
-    if limits is None:
-        limits = decade_limits(field)
-    lo, hi = limits
-    norm = mcolors.LogNorm(vmin=lo, vmax=hi, clip=True)
-    cm = plt.get_cmap(cmap).copy()
-    f = np.where(np.isfinite(field), np.clip(field, lo, hi), np.nan)
-    # sizes measured on Jones et al. (2026) Fig. 1 printed at text width: tick labels ≈ 9.5 pt, axis labels
-    # ≈ 11 pt, title ≈ 17 pt, frame / coastlines / ticks ≈ 0.8 pt; colour bar 0.23 in wide, 0.05 in from the map
-    fs_tick, fs_lab, fs_title = 9.5, 11, 17
-    fig = plt.figure(figsize=figsize or (W2, 3.6 if title else 3.2))
-    rect = [0.09, 0.16, 0.80, 0.68 if title else 0.78] if figsize is None else [0.15, 0.13, 0.68, 0.70 if title else 0.78]
-    if PROJ is not None:
-        ax = fig.add_axes(rect, projection=PROJ)
-        im = ax.pcolormesh(lons, lats, f, cmap=cm, norm=norm, shading='nearest', transform=PROJ, rasterized=True)
-        ax.set_extent(ext, crs=PROJ)
-        if _coast_ok():
-            sc = coast_scale
-            try:                                          # the finer coastlines are downloaded on first use
-                next(iter(cfeature.COASTLINE.with_scale(sc).geometries()))
-                next(iter(cfeature.BORDERS.with_scale(sc).geometries()))
-            except Exception:
-                sc = '50m'
-            ax.add_feature(cfeature.COASTLINE.with_scale(sc), linewidth=0.8, edgecolor='black')
-            ax.add_feature(cfeature.BORDERS.with_scale(sc), linewidth=0.8, edgecolor='black')
-        elif lsm is not None:
-            ax.contour(lons, lats, lsm, levels=[0.5], colors='black', linewidths=0.8, transform=PROJ)
-        tkw = {'crs': PROJ}
-    else:
-        ax = fig.add_axes(rect)
-        im = ax.pcolormesh(lons, lats, f, cmap=cm, norm=norm, shading='nearest', rasterized=True)
-        if lsm is not None:
-            ax.contour(lons, lats, lsm, levels=[0.5], colors='black', linewidths=0.8)
-        ax.set_xlim(ext[:2]); ax.set_ylim(ext[2:]); ax.set_aspect('equal')
-        tkw = {}
-    if box is not None:
-        box_outline(ax, box, color='black', lw=1.0, ls='--')
-    xt = np.arange(np.ceil(ext[0] / step) * step, ext[1] + 1e-9, step)
-    yt = np.arange(np.ceil(ext[2] / step) * step, ext[3] + 1e-9, step)
-    ax.set_xticks(xt, **tkw); ax.set_yticks(yt, **tkw)
-    deg = mticker.FuncFormatter(lambda v, _: f'{v:g}°'.replace('-', '−'))
-    ax.xaxis.set_major_formatter(deg); ax.yaxis.set_major_formatter(deg)
-    ax.tick_params(direction='out', length=3.5, width=0.8, labelsize=fs_tick, colors='black')
-    ax.set_xlabel('longitude', fontsize=fs_lab); ax.set_ylabel('latitude', fontsize=fs_lab)
-    for sp in ax.spines.values():
-        sp.set_visible(True); sp.set_linewidth(0.8); sp.set_edgecolor('black')
-    if title:
-        ax.set_title(title, fontsize=fs_title, pad=8)
-    fig.canvas.draw()                                     # the map's final size (equal-angle aspect)
-    b = ax.get_position()
-    fw = fig.get_figwidth()
-    cax = fig.add_axes([b.x1 + 0.05 / fw, b.y0, 0.23 / fw, b.height])
-    cb = fig.colorbar(im, cax=cax)
-    cb.ax.yaxis.set_major_locator(mticker.LogLocator(base=10))
-    cb.ax.yaxis.set_minor_locator(mticker.LogLocator(base=10, subs=np.arange(2, 10)))
-    cb.ax.yaxis.set_minor_formatter(mticker.NullFormatter())
-    cb.ax.tick_params(which='major', direction='out', length=3.5, width=0.8, labelsize=fs_tick)
-    cb.ax.tick_params(which='minor', direction='out', length=2, width=0.6)
-    cb.outline.set_linewidth(0.8)
-    cb.set_label(cbar_label, fontsize=fs_tick, labelpad=5)
-    return fig, ax
+# Sizes measured on Jones et al. (2026) Fig. 1 printed at text width: tick labels ≈ 9.5 pt, axis labels ≈ 11 pt,
+# title ≈ 17 pt; frame, coastlines and ticks ≈ 0.8 pt; colour bar 0.23 in wide, 0.05 in from the map
+FS_TICK, FS_LAB, FS_TITLE, FS_LETTER = 9.5, 11, 17, 11
+LW = 0.8
+CBAR_W, CBAR_GAP = 0.23, 0.05
+# space around the maps (inches): left of (a) for its tick labels and 'latitude'; between the maps for the tick
+# labels of (b); right of the colour bar for its labels; below for tick labels and 'longitude'; above for the
+# panel letters and the title
+M_LEFT, M_GAP, M_CBAR_LABELS, M_BOTTOM, M_TOP, M_TOP_TITLE = 0.75, 0.55, 0.80, 0.62, 0.30, 0.34
 
 
 def decade_limits(field):
@@ -110,19 +55,116 @@ def wwlln_climatology(c):
     return c['to_density'](c['ltg_all'][idx].mean(0)), yrs, period
 
 
+def _extent(lats, lons):
+    return [lons.min() - 0.125, lons.max() + 0.125, lats.min() - 0.125, lats.max() + 0.125]
+
+
+def map_panel(ax, field, lats, lons, norm, cmap, step, coast_scale='50m', lsm=None, box=None, ylabel=True):
+    """One map in the Jones et al. style on a ready axes: plain-degree ticks, black coastlines and borders,
+    thin black frame. Values below the colour bar (and cells with no strokes) get its lowest colour."""
+    ext = _extent(lats, lons)
+    f = np.where(np.isfinite(field), np.clip(field, norm.vmin, norm.vmax), np.nan)
+    if PROJ is not None:
+        im = ax.pcolormesh(lons, lats, f, cmap=cmap, norm=norm, shading='nearest', transform=PROJ, rasterized=True)
+        ax.set_extent(ext, crs=PROJ)
+        if _coast_ok():
+            sc = coast_scale
+            try:                                          # the finer coastlines are downloaded on first use
+                next(iter(cfeature.COASTLINE.with_scale(sc).geometries()))
+                next(iter(cfeature.BORDERS.with_scale(sc).geometries()))
+            except Exception:
+                sc = '50m'
+            ax.add_feature(cfeature.COASTLINE.with_scale(sc), linewidth=LW, edgecolor='black')
+            ax.add_feature(cfeature.BORDERS.with_scale(sc), linewidth=LW, edgecolor='black')
+        elif lsm is not None:
+            ax.contour(lons, lats, lsm, levels=[0.5], colors='black', linewidths=LW, transform=PROJ)
+        tkw = {'crs': PROJ}
+    else:
+        im = ax.pcolormesh(lons, lats, f, cmap=cmap, norm=norm, shading='nearest', rasterized=True)
+        if lsm is not None:
+            ax.contour(lons, lats, lsm, levels=[0.5], colors='black', linewidths=LW)
+        ax.set_xlim(ext[:2]); ax.set_ylim(ext[2:]); ax.set_aspect('equal')
+        tkw = {}
+    if box is not None:
+        box_outline(ax, box, color='black', lw=1.0, ls='--')
+    xt = np.arange(np.ceil(ext[0] / step) * step, ext[1] + 1e-9, step)
+    yt = np.arange(np.ceil(ext[2] / step) * step, ext[3] + 1e-9, step)
+    ax.set_xticks(xt, **tkw); ax.set_yticks(yt, **tkw)
+    deg = mticker.FuncFormatter(lambda v, _: f'{v:g}°'.replace('-', '−'))
+    ax.xaxis.set_major_formatter(deg); ax.yaxis.set_major_formatter(deg)
+    ax.tick_params(direction='out', length=3.5, width=LW, labelsize=FS_TICK, colors='black')
+    ax.set_xlabel('longitude', fontsize=FS_LAB)
+    if ylabel:
+        ax.set_ylabel('latitude', fontsize=FS_LAB)
+    for sp in ax.spines.values():
+        sp.set_visible(True); sp.set_linewidth(LW); sp.set_edgecolor('black')
+    return im
+
+
+def climatology_figure(panels, title, limits, cmap=F1_CMAP, width=F1_WIDTH, cbar_label=F1_CBAR_LABEL):
+    """Maps side by side, all the same height, with panel letters (a), (b) … and one log colour bar of whole
+    decades on the right, as tall as the maps, with minor ticks. panels: list of dicts with field, lats, lons,
+    step, coast, lsm, box. The map height is set so that everything fills `width` inches."""
+    aspects = [(e[1] - e[0]) / (e[3] - e[2]) for e in (_extent(p['lats'], p['lons']) for p in panels)]
+    fixed = M_LEFT + M_GAP * (len(panels) - 1) + CBAR_GAP + CBAR_W + M_CBAR_LABELS
+    h = (width - fixed) / sum(aspects)                       # map height (inches)
+    top = M_TOP + (M_TOP_TITLE if title else 0)
+    H = M_BOTTOM + h + top
+    fig = plt.figure(figsize=(width, H))
+    norm = mcolors.LogNorm(vmin=limits[0], vmax=limits[1], clip=True)
+    cm = plt.get_cmap(cmap).copy()
+    x, axs, im = M_LEFT, [], None
+    for k, (p, a) in enumerate(zip(panels, aspects)):
+        rect = [x / width, M_BOTTOM / H, a * h / width, h / H]
+        ax = fig.add_axes(rect, projection=PROJ) if PROJ is not None else fig.add_axes(rect)
+        im = map_panel(ax, p['field'], p['lats'], p['lons'], norm, cm, p['step'], p.get('coast', '50m'),
+                       p.get('lsm'), p.get('box'), ylabel=(k == 0))
+        ax.annotate(f'({chr(97 + k)})', xy=(0, 1), xycoords='axes fraction', xytext=(0, 4),
+                    textcoords='offset points', fontsize=FS_LETTER, fontweight='bold', ha='left', va='bottom')
+        axs.append(ax)
+        x += a * h + M_GAP
+    x += CBAR_GAP - M_GAP
+    cax = fig.add_axes([x / width, M_BOTTOM / H, CBAR_W / width, h / H])
+    cb = fig.colorbar(im, cax=cax)
+    cb.ax.yaxis.set_major_locator(mticker.LogLocator(base=10))
+    cb.ax.yaxis.set_minor_locator(mticker.LogLocator(base=10, subs=np.arange(2, 10)))
+    cb.ax.yaxis.set_minor_formatter(mticker.NullFormatter())
+    cb.ax.tick_params(which='major', direction='out', length=3.5, width=LW, labelsize=FS_TICK)
+    cb.ax.tick_params(which='minor', direction='out', length=2, width=0.6)
+    cb.outline.set_linewidth(LW)
+    cb.set_label(cbar_label, fontsize=FS_TICK, labelpad=5)
+    if title:                                                # centred over the maps (without the colour bar)
+        mid = (M_LEFT + (x - CBAR_GAP)) / 2 / width
+        fig.text(mid, (M_BOTTOM + h + top - 0.06) / H, title, fontsize=FS_TITLE, ha='center', va='top')
+    return fig, axs
+
+
 def F1_study_area(D):
     c = D.core()
     clim, yrs, period = wwlln_climatology(c)
-    lats, lons = c['lats'], c['lons']
+    lats, lons, lsm = c['lats'], c['lons'], c.get('lsm')
+    b = F1_AREA_B
+    bi = np.where((lats >= b[0] - 1e-6) & (lats <= b[1] + 1e-6))[0]
+    bj = np.where((lons >= b[2] - 1e-6) & (lons <= b[3] + 1e-6))[0]
+    panels = [
+        dict(field=clim, lats=lats, lons=lons, step=F1_TICK_STEP[0], coast=F1_COAST[0], lsm=lsm,
+             box=b if F1_BOX_ON_A else None),
+        dict(field=clim[np.ix_(bi, bj)], lats=lats[bi], lons=lons[bj], step=F1_TICK_STEP[1], coast=F1_COAST[1],
+             lsm=None if lsm is None else lsm[np.ix_(bi, bj)]),
+    ]
     title = f"{F1_TITLE} ({period})" if F1_TITLE and F1_TITLE_YEARS else F1_TITLE
-    fig, ax = climatology_map(clim, lats, lons, title=title, box=ILDN_BOX if F1_ILDN_BOX else None,
-                              lsm=c.get('lsm'))
+    fig, axs = climatology_figure(panels, title, decade_limits(clim))
+    sub = clim[np.ix_(bi, bj)]
     NUMBERS['F1'] = {'years': [min(yrs), max(yrs)], 'domain_mean_density': float(np.mean(clim)),
-                     'max_density': float(np.max(clim))}
+                     'max_density': float(np.max(clim)), 'area_b': list(b),
+                     'area_b_mean_density': float(np.mean(sub)), 'area_b_max_density': float(np.max(sub))}
     save(fig, 'F01_lightning_climatology',
          f"Mean WWLLN lightning stroke density (strokes km⁻² yr⁻¹) for {period}"
-         + ('' if whole_year() else f" ({months_label(C.MONTHS)})") + " at 0.25° spatial resolution."
-         + (" The dashed box is the area of the comparison with the Israeli network (ILDN)." if F1_ILDN_BOX else ''))
+         + ('' if whole_year() else f" ({months_label(C.MONTHS)})") + " at 0.25° spatial resolution: "
+         f"(a) the whole study domain; (b) the ILDN case-study area around Israel "
+         f"({lats[bi].min():.2f}–{lats[bi].max():.2f}°N, {lons[bj].min():.2f}–{lons[bj].max():.2f}°E)"
+         + (", marked by the dashed box in (a)." if F1_BOX_ON_A else "."))
+
 
 ITEM, make = 'F1', F1_study_area
 
