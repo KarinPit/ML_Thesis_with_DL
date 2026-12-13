@@ -1,0 +1,20 @@
+% made by thesis_figures.py — \input{tables/T5_ildn_scores} in the thesis
+\providecommand{\toprule}{\hline}\providecommand{\midrule}{\hline}\providecommand{\bottomrule}{\hline}  % \usepackage{booktabs} gives nicer lines
+\begin{table}[ht]
+\centering
+\small
+\caption{Scores against ILDN in the box 30.0–34.5\textdegree{}N, 32.0–36.5\textdegree{}E, Jan–Dec 2023; Jan–Jun 2024 (274,203 ILDN strokes). WWLLN is the reference: the model was trained to reproduce it. U-Net: expected strokes (Poisson rate before calibration).}
+\label{tab:T5_ildn_scores}
+\resizebox{\textwidth}{!}{\begin{tabular}{lcccc}
+\toprule
+Score against ILDN & U-Net & CAPE $\times$ P & Climatology & WWLLN \\
+\midrule
+Spearman r of box totals (when) & 0.70 & 0.69 & 0.32 & 0.80 \\
+AUC, active window ($\geq$ 1 ILDN stroke) & 0.86 & 0.86 & 0.66 & 0.81 \\
+FSS 3$\times$3, frequency-matched (where) & 0.26 & 0.23 & 0.06 & 0.41 \\
+FSS 3$\times$3, $\geq$ 1 stroke in both & 0.28 & 0.23 & 0.09 & 0.41 \\
+Spearman r of mean maps & 0.56 & 0.68 & 0.44 & 0.63 \\
+Total / ILDN total & 0.76 & 0.38 & 0.59 & 0.88 \\
+\bottomrule
+\end{tabular}}
+\end{table}
