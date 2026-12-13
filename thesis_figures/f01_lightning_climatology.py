@@ -15,7 +15,8 @@ import thesis_figures.common as C      # run-time settings: C.MONTHS, C.VAL_MODE
 F1_YEARS     = 'all'          # 'all' = every year in the data (complete 12-h windows); 'train' = training years only
 F1_CMAP      = 'rainbow'      # Jones et al. use 'rainbow'. AGU asks authors to avoid rainbow colour maps:
                               # 'plasma', 'viridis', 'magma' … are perceptually uniform and colour-blind safe
-F1_TITLE     = ''             # Jones et al. print 'Lightning Climatology' above the map; AGU: no titles in figures
+F1_TITLE     = 'Lightning Climatology'   # title above the map, as in Jones et al. ('' = no title)
+F1_TITLE_YEARS = True         # add the years of the data to the title: 'Lightning Climatology (2013–2024)'
 F1_TICK_STEP = 3              # degrees between latitude / longitude ticks
 F1_ILDN_BOX  = False          # also outline the ILDN comparison box
 
@@ -90,12 +91,14 @@ def F1_study_area(D):
     else:                                   # every window in the data (complete 12-h windows, inputs and WWLLN)
         idx = np.where(np.isin(c['mon_all'], C.MONTHS))[0]
     yrs = sorted(set(yr[idx].tolist()))
+    period = f"{min(yrs)}–{max(yrs)}" if len(yrs) == max(yrs) - min(yrs) + 1 else ', '.join(map(str, yrs))
     clim = c['to_density'](c['ltg_all'][idx].mean(0))
     lats, lons = c['lats'], c['lons']
-    fig, ax = climatology_map(clim, lats, lons, box=ILDN_BOX if F1_ILDN_BOX else None, lsm=c.get('lsm'))
+    title = f"{F1_TITLE} ({period})" if F1_TITLE and F1_TITLE_YEARS else F1_TITLE
+    fig, ax = climatology_map(clim, lats, lons, title=title, box=ILDN_BOX if F1_ILDN_BOX else None,
+                              lsm=c.get('lsm'))
     NUMBERS['F1'] = {'years': [min(yrs), max(yrs)], 'domain_mean_density': float(np.mean(clim)),
                      'max_density': float(np.max(clim))}
-    period = f"{min(yrs)}–{max(yrs)}" if len(yrs) == max(yrs) - min(yrs) + 1 else ', '.join(map(str, yrs))
     save(fig, 'F01_lightning_climatology',
          f"Mean WWLLN lightning stroke density (strokes km⁻² yr⁻¹) for {period}"
          + ('' if whole_year() else f" ({months_label(C.MONTHS)})") + " at 0.25° spatial resolution."
