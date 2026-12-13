@@ -16,7 +16,8 @@ Usage (on EC2, from the repo folder) — choose the run the same way as in train
     python ildn_cases.py --inputs ours+burq+ir --finetune          # the fine-tuned model
     python ildn_cases.py --inputs ours+burq+ir --finetune-last 1   # = the WWLLN model (its best epoch was 0)
     python ildn_cases.py --inputs ours+burq+ir                     # trained on ILDN from scratch
-Output: figures/ildn_cases<run tag>/
+    python ildn_cases.py --inputs ours+burq+ir --finetune --test   # the TEST year (final evaluation only)
+Output: figures/ildn_cases<run tag>/  (…_test/ with --test)
 """
 import argparse
 import json
@@ -41,6 +42,8 @@ ap.add_argument('--inputs', choices=['ours', 'burq', 'ours+burq', 'ours+burq+ir'
 ap.add_argument('--seed', type=int)
 ap.add_argument('--finetune', action='store_true')
 ap.add_argument('--finetune-last', type=int, metavar='N')
+ap.add_argument('--test', action='store_true',
+                help='the TEST year instead of validation (only for the final evaluation, after --show-test)')
 args = ap.parse_args()
 over = {'TARGET': 'ildn', 'FINETUNE': bool(args.finetune or args.finetune_last)}
 if args.inputs:
@@ -50,12 +53,13 @@ if args.seed is not None:
 if args.finetune_last:
     over['FT_LAST'] = args.finetune_last
 cfg = read_train_config(TRAIN_SCRIPT, over)
-VAL_PATH = os.path.join(cfg.get('DATA_DIR', ''), os.path.basename(cfg.get('VAL_PRED_PATH', '')))
+VAL_PATH = os.path.join(cfg.get('DATA_DIR', ''), os.path.basename(cfg.get('OUT_PATH' if args.test else 'VAL_PRED_PATH', '')))
 if not os.path.exists(VAL_PATH):
     sys.exit(f"{VAL_PATH} not found — run train_unet.py --target ildn with the same options first")
 W, THR = int(cfg.get('FSS_WINDOW', 3)), float(cfg.get('FSS_THRESHOLD', 1.0))
 TAG = cfg.get('RUN_TAG', '')
-OUT = os.path.join(HERE, 'figures', f'ildn_cases{TAG}')
+OUT = os.path.join(HERE, 'figures', f'ildn_cases{TAG}' + ('_test' if args.test else ''))
+PERIOD = 'test windows' if args.test else 'validation windows'
 os.makedirs(OUT, exist_ok=True)
 
 ds = xr.open_dataset(VAL_PATH).load()
@@ -73,7 +77,7 @@ times = pd.DatetimeIndex(ds.time.values)
 _init = str(ds.attrs.get('init', ''))
 label = {'scratch': 'trained on ILDN from scratch', 'finetune': 'fine-tuned from the WWLLN model'}.get(
     _init, f"fine-tuned, last {_init[len('finetune_last'):]} block(s) only" if _init.startswith('finetune_last') else _init)
-print(f"Run: {os.path.basename(VAL_PATH)} ({label}) — {len(times)} validation windows, box {box}", flush=True)
+print(f"Run: {os.path.basename(VAL_PATH)} ({label}) — {len(times)} {PERIOD}, box {box}", flush=True)
 
 # coastline from the inputs cache (land-sea mask), if it is there
 lsm = None
@@ -131,7 +135,7 @@ for ax in (a1, a2):
     ax.grid(color=GRID, lw=0.8); ax.set_axisbelow(True)
     for s in ax.spines.values():
         s.set_color(GRID)
-fig.suptitle(f'When does the model match ILDN? Validation windows — {label}', color=INK)
+fig.suptitle(f'When does the model match ILDN? {PERIOD.capitalize()} — {label}', color=INK)
 fig.savefig(os.path.join(OUT, '1_timeline.png'), dpi=150); plt.close(fig)
 
 # ── 2–4. case maps ───────────────────────────────────────────────────────────────

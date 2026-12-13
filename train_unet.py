@@ -869,40 +869,75 @@ if len(set(vt.month)) > 4:
     print("  lightning cells predicted ÷ observed (1 = right number):  " + '   '.join(
         f"{n} {_pr[np.isin(vt.month, ms)].sum() / max(_ob[np.isin(vt.month, ms)].sum(), 1):.2f}"
         for n, ms in seasons if np.isin(vt.month, ms).any()))
-if MASKED:
-    # by storm size: windows grouped by ILDN strokes in the box (small events are the hardest)
-    _tot = obs_val_np.sum(axis=(1, 2))
-    _bins = [(1, 10, '1–9'), (10, 100, '10–99'), (100, 1000, '100–999'), (1000, np.inf, '≥1000')]
-    def _by_size(f3):
-        return '   '.join(f"{lab} {np.nanmean(f3[(_tot >= a) & (_tot < b)]):.3f}" if ((_tot >= a) & (_tot < b)).any()
-                          else f"{lab} –" for a, b, lab in _bins)
-    print("  3×3 by storm size (ILDN strokes in the box):  " + _by_size(fv[3]))
-    print("     windows per size:                         " + '   '.join(
-        f"{lab} {int(((_tot >= a) & (_tot < b)).sum())}" for a, b, lab in _bins))
-    # the same scores for the WWLLN model (not trained on ILDN), quantile-mapped to ILDN the same way
-    if os.path.exists(BASE_CKPT_PATH) and os.path.exists(BASE_CKPT_PATH + '.json'):
-        _bm = json.load(open(BASE_CKPT_PATH + '.json'))
-        if _bm.get('features') == list(feature_name) and _bm.get('n_lags', 1) == N_LAGS:
-            _base = SimpleCNN(len(feature_name) * N_LAGS, n_lat, n_lon).to(DEVICE)
-            _base.load_state_dict(torch.load(BASE_CKPT_PATH, map_location=DEVICE))
-            _base.eval()
+# ── Mean and pooled FSS for the model and its baselines (validation here, the test year with --show-test) ──
+def fss_nd(obs, pred, w):
+    """per-window FSS parts: error and the largest possible error (≥ FSS_THRESHOLD, w × w cells)"""
+    ob = (obs >= FSS_THRESHOLD).astype('float32'); pb = (pred >= FSS_THRESHOLD).astype('float32')
+    of = uniform_filter(ob, size=(1, w, w), mode='constant'); pf = uniform_filter(pb, size=(1, w, w), mode='constant')
+    return ((pf - of) ** 2).sum((1, 2)), (pf ** 2 + of ** 2).sum((1, 2))
+
+def fss_mean_pooled(obs, pred, w, sel=None):
+    """mean FSS (every window counts the same) and pooled FSS (errors of all windows added up, then divided once)"""
+    num, den = fss_nd(obs, pred, w)
+    if sel is not None:
+        num, den = num[sel], den[sel]
+    ok = den > 0
+    return (float(np.mean(1 - num[ok] / den[ok])) if ok.any() else np.nan,
+            float(1 - num.sum() / den.sum()) if den.sum() > 0 else np.nan)
+
+SIZE_BINS = [(1, 10, '1–9'), (10, 100, '10–99'), (100, 1000, '100–999'), (1000, np.inf, '≥1000')]
+
+def comparison_table(obs, fields, what):
+    """obs and fields: (time, lat, lon) arrays of the scored cells; fields: name → calibrated estimate."""
+    print(f"\n  {what}: mean FSS (every window counts the same) and pooled FSS (all windows added up)")
+    print(f"  {'':24s}{'mean FSS':^21s}   {'pooled FSS':^21s}")
+    print(f"  {'':24s}" + ''.join(f'{f"{w}×{w}":>7s}' for w in (1, 3, 5)) + '   '
+          + ''.join(f'{f"{w}×{w}":>7s}' for w in (1, 3, 5)))
+    for name, est in fields.items():
+        mp = {w: fss_mean_pooled(obs, est, w) for w in (1, 3, 5)}
+        print(f"  {name:24s}" + ''.join(f"{mp[w][0]:7.3f}" for w in (1, 3, 5)) + '   '
+              + ''.join(f"{mp[w][1]:7.3f}" for w in (1, 3, 5)))
+    if MASKED:          # by storm size: windows grouped by ILDN strokes in the box
+        tot = obs.sum(axis=(1, 2))
+        print(f"  by storm size — FSS 3×3 mean / pooled; windows grouped by ILDN strokes in the box:")
+        print(f"  {'strokes':>9s}{'windows':>9s}{'% strokes':>11s}   " + ''.join(f'{n:>23s}' for n in fields))
+        for a, b, lab in SIZE_BINS + [(0, np.inf, 'all')]:
+            sel = (tot >= a) & (tot < b)
+            if not sel.any():
+                continue
+            print(f"  {lab:>9s}{int(sel.sum()):9d}{100 * tot[sel].sum() / max(tot.sum(), 1):10.1f}%   " + ''.join(
+                '{:>23s}'.format('{:.3f} / {:.3f}'.format(*fss_mean_pooled(obs, est, 3, sel))) for est in fields.values()))
+
+def _cal(est_val, est_other_list):
+    """quantile-map a baseline the way the model is calibrated: fitted on the validation windows (scored cells)"""
+    if not CALIBRATE:
+        return [est_val] + list(est_other_list)
+    q = fit_quantile_map(crop(est_val), crop(obs_counts_val.values))
+    return [np.interp(e, *q).reshape(e.shape) for e in [est_val] + list(est_other_list)]
+
+BASELINES = {}          # name → (validation estimate, test estimate), both calibrated like the model
+if 'cape' in ds and 'precipitation' in ds:
+    def _cp(idx):
+        return (np.nan_to_num(ds['cape'].transpose('time', 'lat', 'lon').values[idx]).clip(min=0)
+                * np.nan_to_num(ds['precipitation'].transpose('time', 'lat', 'lon').values[idx]).clip(min=0)
+                ).astype('float32')
+    BASELINES['CAPE × P'] = tuple(_cal(_cp(idx_val), [_cp(idx_test)]))
+if MASKED and os.path.exists(BASE_CKPT_PATH) and os.path.exists(BASE_CKPT_PATH + '.json'):
+    _bm = json.load(open(BASE_CKPT_PATH + '.json'))
+    if _bm.get('features') == list(feature_name) and _bm.get('n_lags', 1) == N_LAGS:
+        _base = SimpleCNN(len(feature_name) * N_LAGS, n_lat, n_lon).to(DEVICE)
+        _base.load_state_dict(torch.load(BASE_CKPT_PATH, map_location=DEVICE))
+        _base.eval()
+        def _bpred(X):
             with torch.no_grad():
-                _braw = torch.cat([_base(val_X_tensor[i:i + BATCH_SIZE].to(DEVICE)).cpu()
-                                   for i in range(0, len(val_X_tensor), BATCH_SIZE)]).numpy().squeeze(1)
-            _braw = to_counts(_braw, obs_counts_val)
-            if CALIBRATE:
-                _bq = fit_quantile_map(crop(_braw), crop(obs_counts_val.values))
-                _braw = np.interp(_braw, *_bq).reshape(_braw.shape)
-            _fb = {w: fss_windows(obs_val_np, crop(_braw), w) for w in (1, 3, 5)}
-            print(f"  For comparison — the WWLLN model {os.path.basename(BASE_CKPT_PATH)} (no ILDN training), "
-                  f"same windows and scoring:")
-            print(f"  {'both':6s}   " + '    '.join(f"{np.nanmean(_fb[w]):.3f}" for w in (1, 3)) + ' ' * 22
-                  + f"{np.nanmean(_fb[5]):.3f}")
-            print("  3×3 by storm size (ILDN strokes in the box):  " + _by_size(_fb[3]))
-        else:
-            print(f"  ({os.path.basename(BASE_CKPT_PATH)} has other inputs — no WWLLN-model comparison)")
+                return torch.cat([_base(X[i:i + BATCH_SIZE].to(DEVICE)).cpu()
+                                  for i in range(0, len(X), BATCH_SIZE)]).numpy().squeeze(1)
+        BASELINES['WWLLN model (no ILDN)'] = tuple(_cal(to_counts(_bpred(val_X_tensor), obs_counts_val),
+                                                        [to_counts(_bpred(test_X_tensor), obs_counts_test)]))
     else:
-        print(f"  (no WWLLN model {os.path.basename(BASE_CKPT_PATH)} — no comparison line)")
+        print(f"  ({os.path.basename(BASE_CKPT_PATH)} has other inputs — no WWLLN-model comparison)")
+comparison_table(obs_val_np, {'U-Net': crop(pred_val), **{k: crop(v[0]) for k, v in BASELINES.items()}},
+                 f"Validation {VAL_YEARS}" + (' — truth: ILDN in the box' if MASKED else ' — truth: WWLLN'))
 print(f"{'='*66}", flush=True)
 
 # one line per run in data/validation_log.csv, so experiments can be compared later
@@ -923,6 +958,8 @@ if SHOW_TEST:
     report(crop(pred_test_raw), 'raw model output')
     if CALIBRATE:
         report(crop(pred_test), 'quantile-mapped')
+    comparison_table(obs_np, {'U-Net': crop(pred_test), **{k: crop(v[1]) for k, v in BASELINES.items()}},
+                     f"TEST {TEST_YEARS}" + (' — truth: ILDN in the box' if MASKED else ' — truth: WWLLN'))
     print(f"{'='*58}", flush=True)
 else:
     print(f"\n  Test year(s) {TEST_YEARS}: predictions saved, scores not shown. Print them once, with the final "

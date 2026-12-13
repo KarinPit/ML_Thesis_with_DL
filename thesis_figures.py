@@ -95,8 +95,7 @@ N_CASES      = 3                         # F10 case studies (A6 shows the next N
 N_MORE_CASES = 6
 N_PERM       = 5                         # F11 repeats of each permutation
 ILDN_BOX     = (30.0, 34.5, 32.0, 36.5)  # lat_min, lat_max, lon_min, lon_max (same as ildn_eval.py)
-ILDN_GLOB    = '*_for_yoav_including_cloud.txt'
-ILDN_TIME_OFFSET_H = 0                   # hours to subtract from ILDN times (same as ildn_eval.py)
+ILDN_GLOB    = 'ildn_on_era5_grid_*.nc'  # ILDN ground strokes, hourly on the 0.25° grid (process_ildn.py)
 LAND_LSM     = 0.5                       # land: lsm ≥ 0.5, sea: lsm < 0.5
 
 # Okabe–Ito colours; one per model in every figure
@@ -1344,16 +1343,18 @@ def F12_ildn(D):
          f"{ILDN_BOX[0]}–{ILDN_BOX[1]}°N, {ILDN_BOX[2]}–{ILDN_BOX[3]}°E, {r['period']}. "
          "(a–d) Mean lightning divided by its box mean, so patterns are comparable despite different detection "
          "efficiencies; r is the Spearman correlation with the ILDN map. Bottom: strokes per window in the box. "
-         "U-Net: expected strokes (Poisson rate before calibration); CAPE × P with its fitted constant. ILDN detects "
+         "U-Net: expected strokes (Poisson rate before calibration); CAPE × P with its fitted constant. ILDN: ground "
+         "strokes (process_ildn.py), only 12-h windows the ILDN files cover. ILDN detects "
          "best near its sensors in Israel, so its map is weighted toward the land and coast.")
 
 
 def _ildn(D):
     if 'ildn' in D._cache:
         return D._cache['ildn']
-    files = sorted(glob.glob(os.path.join(D.data_dir, ILDN_GLOB)))
+    files = {int(re.search(r'_(\d{4})\.nc$', f).group(1)): f
+             for f in sorted(glob.glob(os.path.join(D.data_dir, ILDN_GLOB)))}
     if not files:
-        raise Missing(f'ILDN files {ILDN_GLOB} in {D.data_dir}')
+        raise Missing(f'ILDN files {ILDN_GLOB} in {D.data_dir} (python process_ildn.py)')
     c = D.core()
     p = D.pred()
     uvar = 'pred_count_raw' if 'pred_count_raw' in p else 'pred_count'     # expected strokes (Poisson rate)
@@ -1362,33 +1363,31 @@ def _ildn(D):
     if os.path.exists(ex):
         parts.append(xr.open_dataset(ex)[[uvar, 'obs_count']].load())
     pr = xr.concat(parts, dim='time').sortby('time')
-    cols = ['date', 'time', 'lat', 'lon', 'peak_ka', 'c6', 'n_sensors', 'c8', 'c9', 'type', 'c11', 'c12', 'c13']
-    dfs = []
-    for f in files:
-        df = pd.read_csv(f, sep=r'\s+', header=None, names=cols, usecols=['date', 'time', 'lat', 'lon', 'type'])
-        df['t'] = pd.to_datetime(df['date'] + ' ' + df['time'], errors='coerce')
-        dfs.append(df.dropna(subset=['t']))
-    il = pd.concat(dfs, ignore_index=True)
-    il['t'] = il['t'] - pd.Timedelta(hours=ILDN_TIME_OFFSET_H)
-    il = il[il.t.dt.month.isin(MONTHS)]
-    years = sorted(set(il.t.dt.year) & set(pd.DatetimeIndex(pr.time.values).year))
+    years = sorted(set(files) & set(pd.DatetimeIndex(pr.time.values).year))
     if not years:
         raise Missing('a year with both ILDN data and model predictions')
-    covered = set(zip(il.t.dt.year, il.t.dt.month))          # (year, month) with ILDN data; a month without
-    tt = pd.DatetimeIndex(pr.time.values)                     # a single ILDN stroke counts as not covered
-    pr = pr.sel(time=np.array([(y, m) in covered for y, m in zip(tt.year, tt.month)]))
-    times = pd.DatetimeIndex(pr.time.values)
     lats, lons = c['lats'], c['lons']
-    dlat, dlon = lats[1] - lats[0], lons[1] - lons[0]
-    il['i'] = np.round((il['lat'] - lats[0]) / dlat).astype(int)
-    il['j'] = np.round((il['lon'] - lons[0]) / dlon).astype(int)
-    il = il[(il.i >= 0) & (il.i < len(lats)) & (il.j >= 0) & (il.j < len(lons))]
-    s0 = pd.to_datetime(il.t.dt.year.astype(str) + f'-{min(MONTHS):02d}-01')
-    step = pd.Timedelta(hours=D.agg)
-    il['k'] = times.get_indexer(s0 + ((il.t - s0) // step) * step)
-    il = il[il.k >= 0]
-    I_full = np.zeros((len(times), len(lats), len(lons)), dtype='float32')
-    np.add.at(I_full, (il.k.values, il.i.values, il.j.values), 1)
+    win, hourly = [], []
+    for y in years:
+        with xr.open_dataset(files[y]) as f:
+            cnt = f['lightning_count'].astype('float32').load()
+            av = f['data_available'].astype('float32').load()
+        rs = f'{D.agg}h'
+        win.append(cnt.resample(time=rs).sum().where(av.resample(time=rs).sum() == D.agg))   # whole windows only
+        hb = cnt.isel(lat=np.where((cnt.lat >= ILDN_BOX[0] - 1e-6) & (cnt.lat <= ILDN_BOX[1] + 1e-6))[0],
+                      lon=np.where((cnt.lon >= ILDN_BOX[2] - 1e-6) & (cnt.lon <= ILDN_BOX[3] + 1e-6))[0])
+        hourly.append(hb.sum(['lat', 'lon']).where(av == 1).to_series())
+    ilw = (xr.concat(win, dim='time').reindex(time=pr.time.values)
+           .reindex(lat=lats, lon=lons, method='nearest', tolerance=0.01).transpose('time', 'lat', 'lon').values)
+    _bi = np.where((lats >= ILDN_BOX[0]) & (lats <= ILDN_BOX[1]))[0]
+    _bj = np.where((lons >= ILDN_BOX[2]) & (lons <= ILDN_BOX[3]))[0]
+    cov = (np.isfinite(ilw[:, _bi][:, :, _bj]).all(axis=(1, 2))
+           & np.isin(pd.DatetimeIndex(pr.time.values).month, MONTHS))           # windows ILDN covers
+    pr = pr.isel(time=np.where(cov)[0])
+    I_full = np.nan_to_num(ilw[cov]).astype('float32')
+    times = pd.DatetimeIndex(pr.time.values)
+    years = sorted(set(times.year))
+    covered = set(zip(times.year, times.month))
     bi = np.where((lats >= ILDN_BOX[0]) & (lats <= ILDN_BOX[1]))[0]
     bj = np.where((lons >= ILDN_BOX[2]) & (lons <= ILDN_BOX[3]))[0]
     crop = lambda a: a[:, bi][:, :, bj]
@@ -1429,7 +1428,7 @@ def _ildn(D):
     period = '; '.join(f"{months_label(ms)} {y}" for y, ms in per_year.items() if ms)
     print(f"  ILDN comparison: {period}", flush=True)
     D._cache['ildn'] = {'I': I, 'fields': fields, 'times': times, 'years': years, 'scores': res,
-                        'blat': lats[bi], 'blon': lons[bj], 'il': il, 'period': period}
+                        'blat': lats[bi], 'blon': lons[bj], 'il_hourly': pd.concat(hourly), 'period': period}
     return D._cache['ildn']
 
 
@@ -1858,9 +1857,7 @@ def A7_ildn_time(D):
                 lon=np.where((h.lon >= ILDN_BOX[2] - 1e-6) & (h.lon <= ILDN_BOX[3] + 1e-6))[0])
     hb = hb.sel(time=hb.time.dt.year.isin(r['years']) & hb.time.dt.month.isin(MONTHS))
     w = hb.sum(['lat', 'lon'], min_count=1).to_series()
-    il = r['il']
-    ib = il[(il.lat >= ILDN_BOX[0]) & (il.lat <= ILDN_BOX[1]) & (il.lon >= ILDN_BOX[2]) & (il.lon <= ILDN_BOX[3])]
-    i_h = ib.groupby(ib.t.dt.floor('h')).size().reindex(w.index, fill_value=0)
+    i_h = r['il_hourly'].reindex(w.index)                     # ILDN strokes per hour in the box (NaN = no data)
     lags = np.arange(-6, 7)
     cors = []
     for L in lags:
