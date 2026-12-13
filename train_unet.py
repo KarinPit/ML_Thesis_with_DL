@@ -91,6 +91,9 @@ TARGET     = 'wwlln'           # which lightning the model learns (--target):
                                #             The model still sees the whole domain; the loss uses the box cells only.
 FINETUNE   = False             # --target ildn only (--finetune): start from the WWLLN model with the same inputs and
                                #   seed (transfer learning) instead of random weights; learning rate FT_LR
+FT_LAST    = 0                 # with FINETUNE (--finetune-last N): train only the last N blocks of the U-Net and freeze
+                               #   the rest — 1 = the output layer only (33 numbers), 2 = + the last decoder block,
+                               #   3 = + the decoder block before it … ; 0 = train everything. Learning rate FT_LAST_LR
 
 DATA_DIR   = '/home/ec2-user/ML_Thesis_with_DL/data'
 DATA_PATH  = f'{DATA_DIR}/jones_israel_all_years.nc'            # hourly source file
@@ -110,6 +113,9 @@ _ap.add_argument('--inputs', choices=['ours', 'burq', 'ours+burq', 'ours+burq+ir
                       "'ours+burq+ir' (12 + cloud-top temperature, 15)")
 _ap.add_argument('--target', choices=['wwlln', 'ildn'],
                  help="TARGET: 'wwlln' (default) or 'ildn' (the Israeli network; run process_ildn.py first)")
+_ap.add_argument('--finetune-last', type=int, metavar='N',
+                 help='FT_LAST: fine-tune only the last N blocks (1 = output layer, 2 = + last decoder block); '
+                      'implies --finetune')
 _ap.add_argument('--finetune', action='store_true',
                  help='FINETUNE: with --target ildn, start from the WWLLN model of the same inputs and seed')
 _ap.add_argument('--show-test', action='store_true', help='also print the test-year scores (only for the final model)')
@@ -132,6 +138,8 @@ if _args.target:
     TARGET = _args.target
 if _args.finetune:
     FINETUNE = True
+if _args.finetune_last is not None:
+    FT_LAST, FINETUNE = _args.finetune_last, True
 SHOW_TEST = bool(_args.show_test)
 if _args.months:
     ACTIVE_MONTHS = sorted(set(_args.months))
@@ -147,7 +155,7 @@ PREP_PATH  = f'{DATA_DIR}/jones_israel_{AGG_HOURS}h_{CACHE_SEASON}{INPUT_TAG}.nc
 
 # '' for the main run; e.g. '_lags3', '_lags3ctrl', '_train4y', '_seed14', '_lags3_seed14', '_inburq',
 # '_inoursburqir_ildnft' (ILDN target, fine-tuned)
-TARGET_TAG = '' if TARGET == 'wwlln' else ('_ildnft' if FINETUNE else '_ildn')
+TARGET_TAG = '' if TARGET == 'wwlln' else (('_ildnft' + (f'last{FT_LAST}' if FT_LAST else '')) if FINETUNE else '_ildn')
 _OTHER_TAG = ((f'_lags{N_LAGS}' if N_LAGS > 1 else '') + ('ctrl' if N_LAGS > 1 and LAG_CONTROL else '')
               + (f'_train{N_TRAIN_YEARS}y' if N_TRAIN_YEARS else '') + (f'_seed{SEED}' if SEED != 13 else '')
               + (f'_norm{NORM}' if NORM != 'all' else ''))
@@ -186,6 +194,9 @@ ILDN_VAL_YEARS = [2022, 2023]
 ILDN_BOX       = (30.0, 34.5, 32.0, 36.5)      # lat_min, lat_max, lon_min, lon_max — as in ildn_eval.py
 ILDN_FMT       = f'{DATA_DIR}/ildn_on_era5_grid_{{year}}.nc'
 FT_LR          = 1e-4                          # learning rate for --finetune (10× smaller: adjust, don't relearn)
+FT_LAST_LR     = 1e-3                          # learning rate for --finetune-last: only a few numbers move, and the
+                                               # frozen layers can't be damaged, so the usual rate
+UNET_BLOCKS    = ['encoder0', 'encoder1', 'center', 'decoder1', 'decoder0', 'outputs']   # input → output
 WWLLN_NOT_TRAIN = VAL_YEARS + TEST_YEARS + EXCLUDE_YEARS   # years the WWLLN models do not train on
 if TARGET == 'ildn':
     VAL_YEARS, EXCLUDE_YEARS, EXTRA_PRED_YEARS = ILDN_VAL_YEARS, [2025], []
@@ -222,6 +233,8 @@ if TARGET not in ('wwlln', 'ildn'):
     sys.exit(f"TARGET must be 'wwlln' or 'ildn' (got {TARGET!r})")
 if TARGET == 'ildn' and LOSS != 'poisson':
     sys.exit("--target ildn needs LOSS = 'poisson' (its loss skips the cells without ILDN data)")
+if not (isinstance(FT_LAST, int) and 0 <= FT_LAST <= len(UNET_BLOCKS)):
+    sys.exit(f"FT_LAST must be 0–{len(UNET_BLOCKS)} (got {FT_LAST!r})")
 if FINETUNE and TARGET != 'ildn':
     sys.exit("--finetune is for --target ildn (start the ILDN model from the WWLLN model)")
 if not (ACTIVE_MONTHS and set(ACTIVE_MONTHS) <= set(range(1, 13))):
@@ -564,9 +577,18 @@ if FINETUNE:
     model.load_state_dict(torch.load(BASE_CKPT_PATH, map_location=DEVICE))
     BASE_TRAINED_AT = _bm.get('trained_at')
     LR_USED = FT_LR
+    if FT_LAST:                     # freeze everything except the last FT_LAST blocks
+        _train_blocks = UNET_BLOCKS[-FT_LAST:]
+        for _name, _par in model.named_parameters():
+            _par.requires_grad = _name.split('.')[0] in _train_blocks
+        LR_USED = FT_LAST_LR
+        _n_tr = sum(p.numel() for p in model.parameters() if p.requires_grad)
+        _n_all = sum(p.numel() for p in model.parameters())
+        print(f"Fine-tuning only {_train_blocks}: {_n_tr:,} of {_n_all:,} numbers can change, the rest are frozen",
+              flush=True)
     print(f"Fine-tuning: starting from {os.path.basename(BASE_CKPT_PATH)} (trained {BASE_TRAINED_AT}), "
           f"learning rate {LR_USED:g}", flush=True)
-optimizer = optim.Adam(model.parameters(), lr=LR_USED)
+optimizer = optim.Adam([p for p in model.parameters() if p.requires_grad], lr=LR_USED)
 
 # ── 5. Training ────────────────────────────────────────────────────────────────
 def train(model, train_inputs, train_targets, val_inputs, val_targets):
@@ -635,7 +657,8 @@ run_meta = {'train_years': TRAIN_YEARS, 'val_years': list(VAL_YEARS), 'test_year
                             'lr': LR_USED, 'grad_clip': GRAD_CLIP},
             'model': {'name': type(model).__name__, 'source_md5': _model_md5,
                       'n_params': sum(p.numel() for p in model.parameters())},
-            'target': TARGET, 'init': 'finetune' if FINETUNE else 'scratch', 'finetuned_from': BASE_TRAINED_AT,
+            'target': TARGET, 'finetuned_from': BASE_TRAINED_AT,
+            'init': 'scratch' if not FINETUNE else 'finetune' + (f'_last{FT_LAST}' if FT_LAST else ''),
             'ildn_box': list(ILDN_BOX) if MASKED else None, 'norm_years': _tr_years}
 
 if RETRAIN or not os.path.exists(CKPT_PATH):
@@ -749,7 +772,7 @@ def save_predictions(path, pred, pred_raw, obs, extra_attrs=None):
         'hyperparams': json.dumps(run_meta['hyperparams']), 'model': json.dumps(run_meta['model']),
         'training': json.dumps(run_meta.get('training')), 'run_tag': RUN_TAG, 'seed': SEED,
         'n_lags': N_LAGS, 'lag_control': int(LAG_CONTROL), 'target': TARGET,
-        **({'ildn_box': json.dumps(list(ILDN_BOX)), 'init': 'finetune' if FINETUNE else 'scratch'} if MASKED else {}),
+        **({'ildn_box': json.dumps(list(ILDN_BOX)), 'init': run_meta.get('init')} if MASKED else {}),
         **(extra_attrs or {})})
     ds_out.to_netcdf(path)
     print(f"Saved → {path}", flush=True)
