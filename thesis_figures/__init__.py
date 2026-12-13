@@ -12,6 +12,7 @@ To change how a figure looks, edit its file below. Colours, sizes, fonts and the
 (save, maps, colour bars, FSS, bootstrap) are in common.py.
 
     F1   f01_lightning_climatology.py       Figure 1: mean WWLLN lightning stroke density (Jones et al. 2026, Fig. 1 style)
+    F1B  f01b_climatology_ildn_area.py      Figure 1b: the same map over the ILDN case-study area
     F2   f02_pipeline.py                    Figure 2: data and model pipeline
     F3   f03_ablation.py                    Figure 3: ablation (what each change added)
     F4   f04_fss_vs_scale.py                Figure 4: FSS against neighbourhood size, difference to baselines, by season
