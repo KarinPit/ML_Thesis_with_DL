@@ -1,0 +1,855 @@
+"""
+thesis_figures/common.py — settings, data loading and helpers shared by every figure and table.
+Each figure / table has its own file in this folder; run them with python -m thesis_figures (see
+__init__.py). The notes below apply to all of them.
+
+Run on EC2 from the repo folder, after train_unet.py has written its predictions:
+
+    python -m thesis_figures                      # everything whose inputs exist
+    python -m thesis_figures --only F4 F5 T3      # some items only
+    python -m thesis_figures --list               # every item and whether its inputs exist
+    python -m thesis_figures --audit-log audit_log.txt
+        audit_log.txt : the printed output of audit.py         (python audit.py | tee audit_log.txt)
+        --train-log train_log.txt only for models trained before the loss history was saved
+
+    python -m thesis_figures --months 10 11 12    # the Oct–Dec run (default: ACTIVE_MONTHS of train_unet.py)
+    python -m thesis_figures --eval-months 10 11 12   # whole-year model, scored on Oct–Dec only (to compare
+                                                      # it with the Oct–Dec model on the same windows)
+
+Outputs (folder figures/thesis/ for the Oct–Dec run; figures/thesis_ALL/ for the whole year;
+figures/thesis_ALL_evalOND/ with --eval-months 10 11 12):
+    F01_…pdf / .png     main figures            (PDF for LaTeX, PNG for a quick look)
+    A1_…, O2_…          appendix and optional figures
+    tables/T1_….tex     tables for LaTeX (booktabs), plus .csv
+    captions.md         a draft caption with the key numbers for every item made
+    thesis_numbers.json all numbers in one place (handy for the abstract and the text)
+
+Items whose inputs don't exist yet (new experiments) are skipped with a message saying what is missing.
+Nothing in the data folder is changed.
+
+Conventions used in every figure
+  • one colour per model (COL below), colour-blind safe (Okabe–Ito)
+  • lightning amounts on maps / scatter plots in strokes km⁻² yr⁻¹ (for a season: the rate during that
+    season, as in Jones et al. 2026); case studies in strokes per cell per window
+  • more than 4 months (whole year): "by month" panels are grouped by season (DJF, MAM, JJA, SON)
+  • skill = FSS for "≥ 1 stroke per window" in a 3 × 3-cell neighbourhood unless stated
+  • 95 % confidence intervals from a block bootstrap over BLOCK_DAYS-day blocks (storms last days,
+    so single windows are not independent)
+  • two versions of every model, each where it fits:
+      - calibrated (quantile-mapped on the validation year) for yes/no event scores: FSS, CSI, POD, case studies.
+        Quantile mapping onto whole stroke counts (~96 % zeros) turns most low values into exact 0 and the rest
+        into values near 1, 2, 3 … — right for "is there lightning?", wrong for averages and rankings.
+      - expected strokes (U-Net: the Poisson rate before calibration; CAPE × P: its fitted constant) for
+        everything that averages or ranks amounts: mean maps, bias, land/sea, domain totals, ILDN, all-pixels.
+  • differences between two models are tested on the per-window difference (paired bootstrap), because all
+    models share the same easy and hard days; the interval of one model alone is much wider
+  • no titles inside figures and no run-id footers — the caption says what a figure shows
+
+Inputs for figures that need extra runs — train_unet.py makes them with command-line options and names
+the files itself (the settings in train_unet.py stay at the main run):
+  F13 storm history:   python train_unet.py --lags 3                 (+ --seed 14, --seed 15 for more seeds)
+                       python train_unet.py --lags 3 --lag-control   (control: same inputs, no storm history)
+                       python train_unet.py --seed 14 / --seed 15    (more seeds of the normal model)
+  O2  learning curve:  python train_unet.py --train-years 2 / 4 / 6
+  A4  training curves: read from the predictions file (models trained with the current train_unet.py),
+                       otherwise from --train-log
+  A5  robustness:      python audit.py | tee audit_log.txt   →   --audit-log audit_log.txt
+File names and patterns ({season} = OND, ALL …, the season of the run; {stag} = '' for OND, else _ALL …):
+  F3  ablation:        ABLATION below. Each step reads its own predictions file if it exists; otherwise
+                       it falls back to the FSS stored in figures/_old/<run folder>/run_summary.json
+                       (shown as open markers, without a confidence interval).
+  F13 storm history:   LAG_RUNS below (predictions of the 3-window model, extra seeds, control run) and
+                       LAG_CKPT for the per-time-slot importance panel.
+  O1  per-cell model:  PERCELL_FILE. When it exists it is added to F4, F7 and T3 automatically.
+  O2  learning curve:  LEARNING_CURVE_FILES.
+"""
+import argparse, ast, glob, json, os, re, sys, traceback, warnings
+import numpy as np
+import pandas as pd
+import xarray as xr
+from scipy.ndimage import uniform_filter
+from scipy.stats import pearsonr, spearmanr, ttest_1samp
+
+warnings.filterwarnings('ignore')
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+import matplotlib.colors as mcolors
+import matplotlib.patches as mpatches
+import matplotlib.ticker as mticker
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # the repo folder
+
+# ═════════════════════════════════════════════════════════════════════════════════════════════
+# Settings
+# ═════════════════════════════════════════════════════════════════════════════════════════════
+OUT_DIR      = os.path.join(HERE, 'figures', 'thesis')
+OLD_FIG_DIR  = os.path.join(HERE, 'figures', '_old')       # earlier figure folders (run_summary.json)
+TRAIN_SCRIPT = os.path.join(HERE, 'train_unet.py')
+
+THR, WIN     = 1.0, 3                    # event = ≥ 1 stroke per window; FSS neighbourhood 3 × 3 cells
+SCALES       = [1, 3, 5, 7, 9, 13, 17, 25]   # neighbourhood sizes (cells) for F4 / F13
+INTENSITY_BINS = [(1, 10), (10, 100), (100, np.inf)]   # strokes per cell per window, F7 (Jones-style MFSS)
+TAIL_PCT     = 95                        # F7b: the most active (100 − TAIL_PCT) % of windows
+BLOCK_DAYS   = 7                         # bootstrap block length (days)
+N_BOOT       = 1000
+N_CASES      = 3                         # F10 case studies (A6 shows the next N_MORE_CASES)
+N_MORE_CASES = 6
+N_PERM       = 5                         # F11 repeats of each permutation
+ILDN_BOX     = (30.0, 34.5, 32.0, 36.5)  # lat_min, lat_max, lon_min, lon_max (same as ildn_eval.py)
+ILDN_GLOB    = 'ildn_on_era5_grid_*.nc'  # ILDN ground strokes, hourly on the 0.25° grid (process_ildn.py)
+LAND_LSM     = 0.5                       # land: lsm ≥ 0.5, sea: lsm < 0.5
+
+# Okabe–Ito colours; one per model in every figure
+COL = {'Observed': '#000000', 'ILDN': '#000000', 'WWLLN': '#E69F00',
+       'U-Net': '#D55E00', 'U-Net (raw)': '#F0A27A', 'CAPE × P': '#0072B2', 'Climatology': '#8C8C8C',
+       'Persistence': '#56B4E9', 'Per-cell model': '#009E73',
+       '1 window': '#D55E00', '3 windows': '#CC79A7', 'Control': '#8C8C8C'}
+
+# F3 — ablation steps (label, predictions file in the data folder, variable, earlier run folder)
+ABLATION = [
+    ('Jones et al. (2026) set-up',            'ablation_1_jones_setup_{season}_predictions.nc', 'pred_count_raw', 'unet_12h_mse_jonesnorm_raw_866fb6'),
+    ('+ eight inputs of this study',           'ablation_2_our_inputs_{season}_predictions.nc',  'pred_count_raw', 'unet_12h_mse_jonesnorm_raw_f7c7a9'),
+    ('+ log-transformed inputs',       'ablation_3_log_inputs_{season}_predictions.nc',  'pred_count_raw', 'unet_12h_mse_jonesnorm_raw_3a89cb'),
+    ('+ quantile-mapping calibration', 'ablation_3_log_inputs_{season}_predictions.nc',  'pred_count',     'unet_12h_mse_jonesnorm_cal_112405'),
+    ('+ Poisson loss (final model)',   None,                                        'pred_count',     'unet_12h_poisson_cal_6124ab'),
+]   # None = the main predictions file. The run folders (earlier Oct–Dec runs) are used for Oct–Dec only.
+
+# F13 — storm history (glob patterns in the data folder; several files = several random seeds)
+#   '1 window'  : the normal model (inputs of the current window only)
+#   '3 windows' : inputs of the current window + the two previous windows (24 channels, oldest first)
+#   'Control'   : the same 3-window model, but the two earlier slots hold inputs from random other days —
+#                 same number of inputs, no storm history. If '3 windows' beats 'Control', the gain comes
+#                 from the history and not just from a bigger model.
+LAG_RUNS = {
+    '1 window':  ['{main}', 'unet_12h_poisson_seed*_{season}_predictions.nc'],
+    '3 windows': ['unet_12h_poisson_lags3_{season}_predictions.nc', 'unet_12h_poisson_lags3_seed*_{season}_predictions.nc'],
+    'Control':   ['unet_12h_poisson_lags3ctrl*_{season}_predictions.nc'],
+}
+LAG_CKPT = 'unet_12h_poisson{stag}_lags3_best.pt'     # + .json passport with "n_lags" (oldest slot first)
+
+PERCELL_FILE = 'percell_poisson_{season}_predictions.nc'                 # O1
+LEARNING_CURVE_FILES = {2: 'unet_12h_poisson_train2y_{season}_predictions.nc',
+                        4: 'unet_12h_poisson_train4y_{season}_predictions.nc',
+                        6: 'unet_12h_poisson_train6y_{season}_predictions.nc',
+                        'all': '{main}'}                             # O2 ('all' = every training year)
+
+NICE = {'precipitation': 'Precipitation (IMERG)', 'total_totals_index': 'Total Totals index',
+        'ciwc500': 'Cloud ice at 500 hPa', 'total_column_cloud_ice_water': 'Total column cloud ice',
+        'cape': 'CAPE', 'k_index': 'K index', 'total_column_cloud_liquid_water': 'Total column cloud liquid',
+        'lsm': 'Land–sea mask', 'rh': 'Relative humidity', 'shear': 'Wind shear', 't2m': '2-m temperature',
+        'wcd': 'Warm cloud depth', 'relative_humidity': 'Relative humidity',
+        'total_column_water_vapour': 'Total column water vapour',
+        'cp': 'Convective precipitation (ERA5)', 'mu_li': 'Most-unstable lifted index',
+        'mu_mixr': 'Most-unstable mixing ratio', 'rh_500_850': 'Mean RH 850–500 hPa',
+        'tb_mean': 'Cloud-top temperature, mean', 'tb_min': 'Cloud-top temperature, coldest',
+        'cold_frac': 'Share of cloud tops < 235 K'}
+SOURCE = {   # T1: dataset, units, native resolution
+    'precipitation': ('IMERG (NASA GPM)', 'mm h⁻¹', '0.1°, 30 min'),
+    'total_totals_index': ('ERA5', 'K', '0.25°, 1 h'),
+    'ciwc500': ('ERA5', 'kg kg⁻¹', '0.25°, 1 h'),
+    'total_column_cloud_ice_water': ('ERA5', 'kg m⁻²', '0.25°, 1 h'),
+    'cape': ('ERA5', 'J kg⁻¹', '0.25°, 1 h'),
+    'k_index': ('ERA5', 'K', '0.25°, 1 h'),
+    'total_column_cloud_liquid_water': ('ERA5', 'kg m⁻²', '0.25°, 1 h'),
+    'lsm': ('ERA5', '0–1', '0.25°'),
+    'cp': ('ERA5', 'mm h⁻¹', '0.25°, 1 h'),
+    'mu_li': ('from ERA5 (T, q on 16 levels)', 'K', '0.25°, 1 h'),
+    'mu_mixr': ('from ERA5 (T, q on 16 levels)', 'g kg⁻¹', '0.25°, 1 h'),
+    'rh_500_850': ('from ERA5', '%', '0.25°, 1 h'),
+    'tb_mean': ('GPM_MERGIR (infrared)', 'K', '4 km, one image per hour'),
+    'tb_min': ('GPM_MERGIR (infrared)', 'K', '4 km, one image per hour'),
+    'cold_frac': ('GPM_MERGIR (infrared)', '0–1', '4 km, one image per hour'),
+}
+
+# figure sizes (inches): AGU/AMS single column ≈ 3.5, full width ≈ 7.2
+W1, W2 = 3.5, 7.2
+plt.rcParams.update({
+    'font.family': 'DejaVu Sans', 'font.size': 8, 'axes.titlesize': 8, 'axes.labelsize': 8, 'xtick.labelsize': 7, 'ytick.labelsize': 7,
+    'legend.fontsize': 7, 'axes.spines.top': False, 'axes.spines.right': False,
+    'pdf.fonttype': 42, 'ps.fonttype': 42, 'savefig.dpi': 300, 'figure.dpi': 100,
+    'axes.grid': False, 'legend.frameon': False,
+})
+LTG_CMAP = plt.cm.YlGnBu.copy(); LTG_CMAP.set_bad('white'); LTG_CMAP.set_under('white')
+
+CASE_CMAP = plt.cm.magma_r.copy(); CASE_CMAP.set_bad('white'); CASE_CMAP.set_under('white')
+
+
+# ═════════════════════════════════════════════════════════════════════════════════════════════
+# Small helpers
+# ═════════════════════════════════════════════════════════════════════════════════════════════
+def read_train_config(path, overrides=None):
+    """Top-level settings of train_unet.py (plain values and f-strings), read without running it.
+    `overrides` replaces settings the way train_unet.py's command-line options do (e.g. ACTIVE_MONTHS)."""
+    overrides = overrides or {}
+    if not os.path.exists(path):
+        return {}
+    src = open(path).read()
+    cfg, tree = {}, ast.parse(src)
+    for node in tree.body:
+        if not isinstance(node, ast.Assign):
+            continue
+        for tgt in node.targets:
+            pairs = [(tgt, node.value)] if isinstance(tgt, ast.Name) else (
+                list(zip(tgt.elts, node.value.elts)) if isinstance(tgt, ast.Tuple) and isinstance(node.value, ast.Tuple) else [])
+            for t, v in pairs:
+                if not isinstance(t, ast.Name):
+                    continue
+                if t.id in overrides:
+                    cfg[t.id] = overrides[t.id]
+                    continue
+                try:
+                    cfg[t.id] = ast.literal_eval(v)
+                except Exception:
+                    try:
+                        cfg[t.id] = eval(compile(ast.Expression(v), path, 'eval'), {'__builtins__': {}}, dict(cfg))
+                    except Exception:
+                        pass
+    cls = next((n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'SimpleCNN'), None)
+    cfg['_model_src'] = ast.get_source_segment(src, cls) if cls else None
+    return cfg
+
+
+def _load(v):
+    if not isinstance(v, str):
+        return v.item() if hasattr(v, 'item') else v
+    for parse in (json.loads, ast.literal_eval):
+        try:
+            return parse(v)
+        except Exception:
+            pass
+    return v
+
+
+SEASON_MONTHS = {'OND': [10, 11, 12], 'ALL': list(range(1, 13))}
+MET_SEASONS = [('DJF', (12, 1, 2)), ('MAM', (3, 4, 5)), ('JJA', (6, 7, 8)), ('SON', (9, 10, 11))]
+
+
+def season_name(months):
+    """Same rule as SEASON in train_unet.py: 'OND', 'ALL', else e.g. 'M060708'."""
+    ms = sorted(set(months))
+    return next((k for k, v in SEASON_MONTHS.items() if v == ms), 'M' + ''.join(f'{m:02d}' for m in ms))
+
+
+def months_label(months):
+    """'Oct–Dec', 'Jan–Dec', 'Jun', 'Jan, Mar' …"""
+    ms = sorted(set(months))
+    ab = lambda m: pd.Timestamp(2000, m, 1).strftime('%b')
+    if len(ms) == 1:
+        return ab(ms[0])
+    return f'{ab(ms[0])}–{ab(ms[-1])}' if ms == list(range(ms[0], ms[-1] + 1)) else ', '.join(map(ab, ms))
+
+
+def whole_year():
+    return sorted(MONTHS) == list(range(1, 13))
+
+
+def rate_note():
+    """Unit note for strokes km⁻² yr⁻¹: a season's rate, or nothing for the whole year."""
+    return '' if whole_year() else f' ({months_label(MONTHS)} rate)'
+
+
+def period_groups(months):
+    """(label, mask) for 'by month' panels: each month, or each season (DJF …) when there are more than 4."""
+    months = np.asarray(months)
+    present = sorted(set(months.tolist()))
+    if len(present) <= 4:
+        return [(pd.Timestamp(2000, m, 1).strftime('%b'), months == m) for m in present]
+    return [(lab, np.isin(months, ms)) for lab, ms in MET_SEASONS if np.isin(months, ms).any()]
+
+
+class Missing(Exception):
+    """An input of an item does not exist (yet): the item is skipped, not failed."""
+
+
+CAPTIONS, NUMBERS, MADE = {}, {}, []
+VAL_MODE = False          # --val: graphs on the validation years (development); the test year stays unseen
+VAL_ITEMS = ['F4', 'F5', 'F6', 'F7', 'F9', 'F10', 'A1', 'A3', 'A8', 'T3', 'T4']   # default set for --val
+
+
+def out(name):
+    os.makedirs(OUT_DIR, exist_ok=True)
+    return os.path.join(OUT_DIR, name)
+
+
+def save(fig, name, caption=None):
+    if VAL_MODE and caption:
+        caption = ("[VALIDATION years — development only] " + caption.replace('test years', 'validation years')
+                   .replace('test year', 'validation year'))
+    fig.savefig(out(name + '.pdf'), bbox_inches='tight')
+    fig.savefig(out(name + '.png'), bbox_inches='tight', dpi=200)
+    plt.close(fig)
+    MADE.append(name)
+    if caption:
+        CAPTIONS[name] = caption
+    print(f"  saved {name}.pdf / .png", flush=True)
+
+
+def letter(ax, s):
+    """Panel letter just above the top-left corner (offset in points, so it never hits the tick labels)."""
+    ax.annotate(f'({s})', xy=(0, 1), xycoords='axes fraction', xytext=(-4, 5), textcoords='offset points',
+                fontsize=9, fontweight='bold', va='bottom', ha='right')
+
+
+def fmt(x, nd=2):
+    return '–' if x is None or not np.isfinite(x) else f'{x:.{nd}f}'
+
+
+def fmt_ci(m, lo, hi, nd=2):
+    return f"{fmt(m, nd)} [{fmt(lo, nd)}, {fmt(hi, nd)}]"
+
+
+TEX = [('\\', r'\textbackslash{}'), ('%', r'\%'), ('&', r'\&'), ('_', r'\_'), ('#', r'\#'),
+       ('×', r'$\times$'), ('≥', r'$\geq$'), ('≤', r'$\leq$'), ('−', r'$-$'), ('λ', r'$\lambda$'),
+       ('±', r'$\pm$'), ('⁻¹', r'$^{-1}$'), ('⁻²', r'$^{-2}$'), ('²', r'$^{2}$'), ('°', r'\textdegree{}'),
+       ('₀', r'$_0$')]
+
+
+def tex(v):
+    s = str(v)
+    for a, b in TEX:
+        s = s.replace(a, b)
+    return s
+
+
+def write_table(name, df, caption, latex_cols=None, col_format=None):
+    if VAL_MODE and caption:
+        caption = ("[VALIDATION years — development only] " + caption.replace('test years', 'validation years')
+                   .replace('test year', 'validation year'))
+    """df → tables/<name>.csv and a LaTeX table tables/<name>.tex (\\input{} it in the thesis)."""
+    tdir = out('tables'); os.makedirs(tdir, exist_ok=True)
+    df.to_csv(os.path.join(tdir, name + '.csv'), index=False)
+    cols = latex_cols or list(df.columns)
+    col_format = col_format or ('l' + 'c' * (len(cols) - 1))
+    wide = len(cols) > 4                     # scaled to the text width
+    lines = [r'% made by thesis_figures.py — \input{tables/' + name + '} in the thesis',
+             r'\providecommand{\toprule}{\hline}\providecommand{\midrule}{\hline}\providecommand{\bottomrule}{\hline}'
+             r'  % \usepackage{booktabs} gives nicer lines',
+             r'\begin{table}[ht]', r'\centering', r'\small', rf'\caption{{{tex(caption)}}}', rf'\label{{tab:{name}}}',
+             (r'\resizebox{\textwidth}{!}{' if wide else '') + rf'\begin{{tabular}}{{{col_format}}}', r'\toprule',
+             ' & '.join(tex(c) for c in cols) + r' \\', r'\midrule']
+    for _, row in df.iterrows():
+        lines.append(' & '.join(tex(v) for v in row.values) + r' \\')
+    lines += [r'\bottomrule', r'\end{tabular}' + ('}' if wide else ''), r'\end{table}']
+    with open(os.path.join(tdir, name + '.tex'), 'w') as fh:
+        fh.write('\n'.join(lines) + '\n')
+    MADE.append(name)
+    CAPTIONS[name] = caption
+    print(f"  saved tables/{name}.tex / .csv", flush=True)
+
+
+def block_ids(times):
+    t = pd.DatetimeIndex(times)
+    start = pd.to_datetime([f'{y}-{m:02d}-01' for y, m in zip(t.year, np.full(len(t), MONTHS[0]))])
+    return np.asarray(t.year * 1000 + ((t - start).days // BLOCK_DAYS))
+
+
+def boot_ci(vals, blocks, n=N_BOOT, seed=0):
+    """95 % CI of the mean of `vals` (NaNs ignored) by resampling whole blocks."""
+    v = np.asarray(vals, float)
+    ok = np.isfinite(v)
+    if ok.sum() < 3:
+        return np.nan, np.nan
+    ub, inv = np.unique(np.asarray(blocks)[ok], return_inverse=True)
+    s, c = np.bincount(inv, v[ok]), np.bincount(inv).astype(float)
+    idx = np.random.default_rng(seed).integers(0, len(ub), (n, len(ub)))
+    b = s[idx].sum(1) / np.maximum(c[idx].sum(1), 1)
+    return tuple(np.percentile(b, [2.5, 97.5]))
+
+
+def paired_ci(a, b, blocks):
+    """Mean of a − b (per-window scores of two models on the same windows) with its 95 % block-bootstrap CI."""
+    return mean_ci(np.asarray(a, float) - np.asarray(b, float), blocks)
+
+
+def mean_ci(vals, blocks, seed=0):
+    v = np.asarray(vals, float)
+    lo, hi = boot_ci(v, blocks, seed=seed)
+    return (np.nanmean(v) if np.isfinite(v).any() else np.nan), lo, hi
+
+
+# ═════════════════════════════════════════════════════════════════════════════════════════════
+# Scores
+# ═════════════════════════════════════════════════════════════════════════════════════════════
+def fss_series(obs, pred, thr=THR, w=WIN, hi=None, valid=None):
+    """FSS of every window (NaN where neither field has an event). `hi` turns the threshold into a bin."""
+    ob = obs >= thr if hi is None else (obs >= thr) & (obs < hi)
+    pb = pred >= thr if hi is None else (pred >= thr) & (pred < hi)
+    of = uniform_filter(ob.astype('float32'), size=(1, w, w), mode='constant')
+    pf = uniform_filter(pb.astype('float32'), size=(1, w, w), mode='constant')
+    num = ((pf - of) ** 2).sum((1, 2)); den = (pf ** 2 + of ** 2).sum((1, 2))
+    res = np.full(len(obs), np.nan)
+    ok = den > 0
+    res[ok] = 1 - num[ok] / den[ok]
+    if valid is not None:
+        res[~valid] = np.nan
+    return res
+
+
+def categorical(obs, pred, thr=THR, valid=None):
+    if valid is not None:
+        obs, pred = obs[valid], pred[valid]
+    o, p = (obs >= thr).ravel(), (pred >= thr).ravel()
+    h, m, f = np.sum(o & p), np.sum(o & ~p), np.sum(~o & p)
+    pod = h / max(h + m, 1); sr = h / max(h + f, 1)
+    return {'POD': pod, 'SR': sr, 'CSI': h / max(h + m + f, 1), 'F1': 2 * pod * sr / max(pod + sr, 1e-12),
+            'freq_bias': (h + f) / max(h + m, 1), 'event_rate': p.mean()}
+
+
+def fit_quantile_map(pred, obs):
+    probs = np.unique(np.concatenate([np.linspace(0, 0.9, 200), 1 - np.logspace(-6, -1, 2000)]))
+    qp = np.quantile(np.nan_to_num(pred).ravel(), probs)
+    qo = np.quantile(np.nan_to_num(obs).ravel(), probs)
+    return np.maximum.accumulate(qp) + np.arange(len(qp)) * 1e-12, qo
+
+
+def calibrate(pred_val, obs_val, pred):
+    qp, qo = fit_quantile_map(pred_val, obs_val)
+    return np.interp(pred, qp, qo).reshape(pred.shape)
+
+
+# ═════════════════════════════════════════════════════════════════════════════════════════════
+# Data (loaded once, only when an item needs it)
+# ═════════════════════════════════════════════════════════════════════════════════════════════
+class Data:
+    def __init__(self, args):
+        self.args = args
+        months = getattr(args, 'months', None)
+        self.cfg = read_train_config(args.train_script, {'ACTIVE_MONTHS': sorted(set(months))} if months else None)
+        m = re.search(r'_(OND|ALL|M\d+)_predictions\.nc$', args.pred or '')
+        if m and m.group(1) in SEASON_MONTHS and m.group(1) != self.cfg.get('SEASON', 'OND'):
+            # --pred of another season: read the settings of that season (aggregated file, checkpoint …)
+            self.cfg = read_train_config(args.train_script, {'ACTIVE_MONTHS': SEASON_MONTHS[m.group(1)]})
+        self.season = m.group(1) if m else (self.cfg.get('SEASON') or 'OND')
+        self.stag = '' if self.season == 'OND' else '_' + self.season
+        self.eval_months = sorted(set(getattr(args, 'eval_months', None) or [])) or None
+        self.data_dir = args.data_dir or self.cfg.get('DATA_DIR') or os.path.join(HERE, 'data')
+        rel = lambda p: os.path.join(self.data_dir, os.path.basename(p)) if p else None
+        tag = self.cfg.get('RUN_TAG') or ''
+        if tag:      # a variant (--lags, --seed …) set in the file itself: figures are still about the main run
+            print(f"NOTE: train_unet.py has RUN_TAG '{tag}' — using the main run's files (without '{tag}')", flush=True)
+            for k in ('OUT_PATH', 'CKPT_PATH'):
+                if self.cfg.get(k):
+                    self.cfg[k] = (self.cfg[k].replace(f'{tag}_{self.season}_', f'_{self.season}_')
+                                   .replace(tag + '_best', '_best'))
+        self.pred_path = args.pred if args.pred and os.path.isabs(args.pred) else (
+            os.path.join(self.data_dir, args.pred) if args.pred else rel(self.cfg.get('OUT_PATH')))
+        if getattr(args, 'val', False) and self.pred_path:        # the validation-year predictions of that run
+            self.pred_path = re.sub(r'_predictions\.nc$', '_predictions_val.nc', self.pred_path)
+        self.prep_path = rel(self.cfg.get('PREP_PATH'))
+        self.hourly_path = rel(self.cfg.get('DATA_PATH'))
+        self.ckpt_path = rel(self.cfg.get('CKPT_PATH'))
+        self._cache = {}
+
+    def path(self, name):
+        if name is None or name == '{main}':
+            return self.pred_path
+        name = name.replace('{season}', self.season).replace('{stag}', self.stag)
+        return name if os.path.isabs(name) else os.path.join(self.data_dir, name)
+
+    @property
+    def period_word(self):
+        return "year" if whole_year() else "season"
+
+    # ── predictions of the final model ──
+    def pred(self):
+        if 'pred' not in self._cache:
+            if not self.pred_path or not os.path.exists(self.pred_path):
+                raise Missing(f"predictions file {self.pred_path} (run train_unet.py first)")
+            p = xr.open_dataset(self.pred_path).load()
+            self.A = {k: _load(v) for k, v in p.attrs.items()}
+            self.agg = int(self.A.get('agg_hours', 12))
+            global MONTHS
+            # MONTHS = the months that are scored (test months; older files: the training months)
+            MONTHS = list(self.A.get('test_months') or self.A.get('months', [10, 11, 12]))
+            self.train_months = list(self.A.get('months', [10, 11, 12]))
+            if self.eval_months:                     # score on some months only (e.g. Oct–Dec of a whole-year model)
+                em = [m for m in MONTHS if m in self.eval_months]
+                if not em:
+                    raise Missing(f'test windows in months {self.eval_months} (the model has months {MONTHS})')
+                p = p.sel(time=p.time.dt.month.isin(em))
+                print(f"  scoring on {months_label(em)} only: {p.sizes['time']} test windows "
+                      f"(model trained on {months_label(MONTHS)})", flush=True)
+                MONTHS = em
+            self._cache['pred'] = p
+        return self._cache['pred']
+
+    # ── aggregated data file (inputs + WWLLN on the model grid, all years) ──
+    def prep(self):
+        if 'prep' not in self._cache:
+            p = self.pred()
+            if not self.prep_path or not os.path.exists(self.prep_path):
+                raise Missing(f"aggregated data file {self.prep_path} (train_unet.py builds it)")
+            ds = xr.open_dataset(self.prep_path)
+            ds = ds.sel(lat=p.lat.values, lon=p.lon.values, method='nearest').load()
+            ds = ds.assign_coords(lat=p.lat.values, lon=p.lon.values)
+            self._cache['prep'] = ds
+        return self._cache['prep']
+
+    # ── everything derived: split, observations, baselines ──
+    def core(self):
+        if 'core' in self._cache:
+            return self._cache['core']
+        p, ds = self.pred(), self.prep()
+        A = self.A
+        years = pd.DatetimeIndex(ds.time.values).year
+        tr_years = A.get('train_years') or []
+        va_years = A.get('val_years') or []
+        te_times = p.time.values
+        idx_tr = np.where(np.isin(years, tr_years))[0]
+        idx_va = np.where(np.isin(years, va_years))[0]
+        t_index = {t: i for i, t in enumerate(ds.time.values)}
+        idx_te = np.array([t_index[t] for t in te_times])
+        ltg = np.nan_to_num(ds['ltg'].values.astype('float32'))
+        mon = pd.DatetimeIndex(ds.time.values).month
+        obs_te, obs_va = np.nan_to_num(p['obs_count'].values.astype('float32')), ltg[idx_va]
+        c = {'times': te_times, 'blocks': block_ids(te_times), 'months': pd.DatetimeIndex(te_times).month,
+             'obs': obs_te, 'obs_val': obs_va, 'idx_tr': idx_tr, 'idx_va': idx_va, 'idx_te': idx_te,
+             'tr_years': tr_years, 'va_years': va_years, 'te_years': sorted(set(pd.DatetimeIndex(te_times).year)),
+             'lats': p.lat.values, 'lons': p.lon.values}
+        lsm = ds['lsm'] if 'lsm' in ds else None
+        c['lsm'] = None if lsm is None else (lsm.isel(time=0) if 'time' in lsm.dims else lsm).values
+        # models on the test windows (strokes per window); 'cal' = quantile-mapped on the validation year
+        M, M_val = {}, {}
+        M['U-Net'] = np.nan_to_num(p['pred_count'].values.astype('float32'))
+        if 'pred_count_raw' in p:
+            M['U-Net (raw)'] = np.nan_to_num(p['pred_count_raw'].values.astype('float32'))
+        # training-year mean per month (a month without training windows gets the all-month mean)
+        clim = {m: ltg[idx_tr][mon[idx_tr] == m].mean(0) if (mon[idx_tr] == m).any() else ltg[idx_tr].mean(0)
+                for m in sorted(set(mon))}
+        clim_va = np.stack([clim[m] for m in mon[idx_va]]); clim_te = np.stack([clim[m] for m in mon[idx_te]])
+        M['Climatology'] = calibrate(clim_va, obs_va, clim_te)
+        RAW = {'U-Net': M.get('U-Net (raw)', M['U-Net']), 'Climatology': clim_te}
+        if 'cape' in ds and 'precipitation' in ds:
+            cp = (np.nan_to_num(ds['cape'].values).clip(min=0) * np.nan_to_num(ds['precipitation'].values).clip(min=0))
+            c_r14 = ltg[idx_tr].sum() / max(cp[idx_tr].sum(), 1e-12)
+            RAW['CAPE × P'] = (c_r14 * cp[idx_te]).astype('float32')
+            M['CAPE × P'] = calibrate(c_r14 * cp[idx_va], obs_va, RAW['CAPE × P'])
+            c['r14_c'] = float(c_r14)
+            c['r14_rate'] = RAW['CAPE × P']
+            c['r14_rate_val'] = (c_r14 * cp[idx_va]).astype('float32')
+        prev = np.full_like(obs_te, np.nan)
+        step = np.timedelta64(self.agg, 'h')
+        for j, i in enumerate(idx_te):
+            k = t_index.get(ds.time.values[i] - step)
+            if k is not None:
+                prev[j] = ltg[k]
+        c['valid_pers'] = np.isfinite(prev).all(axis=(1, 2))
+        M['Persistence'] = np.nan_to_num(prev)
+        if os.path.exists(self.path(PERCELL_FILE)):
+            pc = xr.open_dataset(self.path(PERCELL_FILE)).sel(time=te_times)
+            M['Per-cell model'] = np.nan_to_num(pc['pred_count'].values.astype('float32'))
+        c['M'], c['RAW'] = M, RAW
+        c['clim_by_month'] = clim
+        # land / sea, cell area (km²) and the unit conversion strokes/window → strokes km⁻² yr⁻¹
+        R = 6371.0
+        lats, lons = c['lats'], c['lons']
+        dlat, dlon = abs(np.diff(lats).mean()), abs(np.diff(lons).mean())
+        area = (R * np.deg2rad(dlat)) * (R * np.deg2rad(dlon) * np.cos(np.deg2rad(lats)))[:, None] * np.ones((1, len(lons)))
+        c['area'] = area
+        c['to_density'] = lambda m: m * (365.25 * 24 / self.agg) / area
+        c['ltg_all'], c['mon_all'], c['ds_times'] = ltg, mon, ds.time.values
+        self._cache['core'] = c
+        return c
+
+    def valid(self, name, c):
+        return c['valid_pers'] if name == 'Persistence' else None
+
+
+# ═════════════════════════════════════════════════════════════════════════════════════════════
+# Maps
+# ═════════════════════════════════════════════════════════════════════════════════════════════
+try:
+    import cartopy.crs as ccrs
+    import cartopy.feature as cfeature
+    from cartopy.mpl.ticker import LongitudeFormatter, LatitudeFormatter
+    PROJ = ccrs.PlateCarree()
+except Exception:
+    PROJ = None
+COAST = None      # coastlines from Natural Earth (downloaded once by cartopy); else the land–sea mask contour
+
+
+def _coast_ok():
+    global COAST
+    if COAST is None:
+        try:
+            next(iter(cfeature.COASTLINE.with_scale('50m').geometries()))
+            next(iter(cfeature.BORDERS.with_scale('50m').geometries()))
+            COAST = True
+        except Exception:
+            print("  (cartopy could not get coastlines — drawing the land–sea mask outline instead)", flush=True)
+            COAST = False
+    return COAST
+
+
+def map_axes(nrows, ncols, width, extra_h=0.0, hspace=0.08, wspace=0.04, extent=None):
+    ext = extent
+    aspect = (ext[1] - ext[0]) / (ext[3] - ext[2])
+    h = width * 0.86 / ncols / aspect * nrows * (1 + hspace) + extra_h
+    kw = {'subplot_kw': {'projection': PROJ}} if PROJ is not None else {}
+    fig, axs = plt.subplots(nrows, ncols, figsize=(width, h), squeeze=False, **kw)
+    fig.subplots_adjust(hspace=hspace, wspace=wspace)
+    return fig, axs
+
+
+def draw_map(ax, c, field, cmap, norm, extent=None, coast=True, ticks=(True, True), lats=None, lons=None):
+    lats = c['lats'] if lats is None else lats
+    lons = c['lons'] if lons is None else lons
+    ext = extent or [lons.min() - 0.125, lons.max() + 0.125, lats.min() - 0.125, lats.max() + 0.125]
+    if PROJ is not None:
+        im = ax.pcolormesh(lons, lats, field, cmap=cmap, norm=norm, shading='nearest', transform=PROJ, rasterized=True)
+        ax.set_extent(ext, crs=PROJ)
+        if coast and _coast_ok():
+            ax.add_feature(cfeature.COASTLINE.with_scale('50m'), linewidth=0.5, edgecolor='0.2')
+            ax.add_feature(cfeature.BORDERS.with_scale('50m'), linewidth=0.3, edgecolor='0.5')
+        elif coast:
+            _lsm_coast(ax, c, lats, lons)
+        st = 5 if ext[1] - ext[0] > 12 else 2
+        xt = [x for x in range(int(np.ceil(ext[0] / st) * st), int(np.floor(ext[1])) + 1, st)]
+        yt = [y for y in range(int(np.ceil(ext[2] / st) * st), int(np.floor(ext[3])) + 1, st)]
+        if ticks[0]:
+            ax.set_xticks(xt, crs=PROJ); ax.xaxis.set_major_formatter(LongitudeFormatter())
+        if ticks[1]:
+            ax.set_yticks(yt, crs=PROJ); ax.yaxis.set_major_formatter(LatitudeFormatter())
+    else:
+        im = ax.pcolormesh(lons, lats, field, cmap=cmap, norm=norm, shading='nearest', rasterized=True)
+        if coast:
+            _lsm_coast(ax, c, lats, lons)
+        ax.set_xlim(ext[:2]); ax.set_ylim(ext[2:]); ax.set_aspect('equal')
+        f = mticker.FuncFormatter(lambda v, _: f'{v:g}°')
+        ax.xaxis.set_major_formatter(f); ax.yaxis.set_major_formatter(f)
+        st = 5 if ext[1] - ext[0] > 12 else 2
+        ax.xaxis.set_major_locator(mticker.MultipleLocator(st)); ax.yaxis.set_major_locator(mticker.MultipleLocator(st))
+        if not ticks[0]:
+            ax.set_xticklabels([])
+        if not ticks[1]:
+            ax.set_yticklabels([])
+    ax.tick_params(labelsize=6.5, length=2)
+    return im
+
+
+def _lsm_coast(ax, c, lats, lons):
+    if c.get('lsm') is None:
+        return
+    li = np.abs(c['lats'][None, :] - np.asarray(lats)[:, None]).argmin(1)     # works for either lat order
+    lj = np.abs(c['lons'][None, :] - np.asarray(lons)[:, None]).argmin(1)
+    l2 = c['lsm'][np.ix_(li, lj)]
+    kw = {'transform': PROJ} if PROJ is not None else {}
+    ax.contour(lons, lats, l2, levels=[0.5], colors='0.2', linewidths=0.5, **kw)
+
+
+def box_outline(ax, box, **kw):
+    lat0, lat1, lon0, lon1 = box
+    t = {'transform': PROJ} if PROJ is not None else {}
+    ax.plot([lon0, lon1, lon1, lon0, lon0], [lat0, lat0, lat1, lat1, lat0], **kw, **t)
+
+
+def colorbar(fig, im, axs, label, **kw):
+    cb = fig.colorbar(im, ax=axs, shrink=kw.pop('shrink', 0.85), pad=kw.pop('pad', 0.02), **kw)
+    cb.set_label(label, fontsize=7); cb.ax.tick_params(labelsize=6.5)
+    return cb
+
+
+# ═════════════════════════════════════════════════════════════════════════════════════════════
+# Main figures
+# ═════════════════════════════════════════════════════════════════════════════════════════════
+
+
+def _pred_file_fss(D, path, var, c):
+    if not os.path.exists(path):
+        return None
+    f = xr.open_dataset(path)
+    if var not in f:
+        return None
+    f = f.sel(time=c['times'])
+    return fss_series(c['obs'], np.nan_to_num(f[var].values))
+
+
+def _models_for_skill(c):
+    return [k for k in ['U-Net', 'Per-cell model', 'CAPE × P', 'Climatology', 'Persistence'] if k in c['M']]
+
+
+def _cases_figure(D, c, idx, name, caption):
+    cols = [('WWLLN (observed)', c['obs'])] + [(n, c['M'][n]) for n in ['U-Net', 'CAPE × P'] if n in c['M']]
+    lats, lons = c['lats'], c['lons']
+    ext = [lons.min() - 0.125, lons.max() + 0.125, lats.min() - 0.125, lats.max() + 0.125]
+    fig, axs = map_axes(len(idx), len(cols), W2, extra_h=0.3, hspace=0.18, wspace=0.03, extent=ext)
+    vals = c['obs'][idx]
+    vmax = max(np.percentile(vals[vals > 0], 99) if (vals > 0).any() else 10, THR * 2)
+    norm = mcolors.LogNorm(vmin=THR, vmax=vmax)
+    fss = {n: fss_series(c['obs'], m) for n, m in cols[1:]}
+    for r, t in enumerate(idx):
+        for j, (n, arr) in enumerate(cols):
+            ax = axs[r, j]
+            im = draw_map(ax, c, np.where(arr[t] >= THR, arr[t], np.nan), CASE_CMAP, norm,
+                          ticks=(r == len(idx) - 1, j == 0))
+            lab = pd.Timestamp(c['times'][t]).strftime('%d %b %Y %H UTC') if j == 0 else f"FSS {fmt(fss[n][t])}"
+            ax.set_title(f"{n}: {lab}" if j else f"{lab}", fontsize=6.8, loc='left', pad=2)
+    colorbar(fig, im, axs, f'strokes per cell per {D.agg} h', extend='max', shrink=0.7)
+    save(fig, name, caption)
+
+
+# ── model-based items (F11, F13c, O3) ────────────────────────────────────────────────────────
+class ModelCtx:
+    """Rebuilds the model inputs exactly as train_unet.py does and loads a checkpoint."""
+    def __init__(self, D, ckpt_path=None, n_lags=1):
+        try:
+            import torch, torch.nn as nn
+        except ImportError:
+            raise Missing('PyTorch (run this item where train_unet.py runs)')
+        self.torch = torch
+        cfg, c = D.cfg, D.core()
+        if cfg.get('_model_src') is None:
+            raise Missing(f'SimpleCNN class in {D.args.train_script}')
+        ckpt = ckpt_path or D.ckpt_path
+        if not ckpt or not os.path.exists(ckpt):
+            raise Missing(f'checkpoint {ckpt}')
+        if (D.A.get('loss') or 'poisson') != 'poisson':
+            raise Missing('a Poisson model (this item reads the model output as a Poisson rate)')
+        ns = {'nn': nn, 'torch': torch}
+        exec(cfg['_model_src'], ns)
+        ds = D.prep()
+        feats = list(D.A.get('features') or cfg['feature_name'])
+        logf = list(D.A.get('log_features') or cfg.get('LOG_FEATURES', []))
+        dsm = ds[feats].copy()
+        for v in logf:
+            if v in dsm:
+                dsm[v] = np.log1p(dsm[v].clip(min=0))
+        tr = dsm.isel(time=c['idx_tr'])
+        if D.A.get('norm', 'month') == 'all':          # one mean/std per input (train_unet.py NORM = 'all')
+            Z = ((dsm - tr.mean(dim=['time', 'lat', 'lon'])) / tr.std(dim=['time', 'lat', 'lon'])).fillna(0)
+        else:                                            # per calendar month (older runs, --norm month)
+            xm = tr.groupby('time.month').mean(dim=['time', 'lat', 'lon'])
+            xs = tr.groupby('time.month').std(dim=['time', 'lat', 'lon'])
+            Z = ((dsm.groupby('time.month') - xm).groupby('time.month') / xs).fillna(0)
+        self.Z = np.nan_to_num(np.stack([Z[v].values for v in feats], axis=1)).astype('float32')   # (T, F, y, x)
+        self.feats, self.n_lags = feats, n_lags
+        self.model = ns['SimpleCNN'](len(feats) * n_lags, len(c['lats']), len(c['lons']))
+        self.model.load_state_dict(torch.load(ckpt, map_location='cpu'))
+        self.model.eval()
+        self.t_index = {t: i for i, t in enumerate(ds.time.values)}
+        self.step = np.timedelta64(D.agg, 'h')
+        self.ds_times = ds.time.values
+        self.c = c
+
+    def inputs(self, idx):
+        """(n, F·n_lags, y, x); slots ordered oldest → newest. Windows without history are dropped."""
+        keep, X = [], []
+        for i in idx:
+            src = [self.t_index.get(self.ds_times[i] - k * self.step) for k in range(self.n_lags - 1, -1, -1)]
+            if any(s is None for s in src):
+                continue
+            keep.append(i); X.append(np.concatenate([self.Z[s] for s in src], axis=0))
+        return np.array(keep, dtype=int), np.stack(X)
+
+    def rate(self, X, bs=32):
+        torch = self.torch
+        with torch.no_grad():
+            out = [self.model(torch.from_numpy(X[i:i + bs])).numpy()[:, 0] for i in range(0, len(X), bs)]
+        return np.exp(np.clip(np.concatenate(out), -20, 12))
+
+
+def _ildn(D):
+    if 'ildn' in D._cache:
+        return D._cache['ildn']
+    files = {int(re.search(r'_(\d{4})\.nc$', f).group(1)): f
+             for f in sorted(glob.glob(os.path.join(D.data_dir, ILDN_GLOB)))}
+    if not files:
+        raise Missing(f'ILDN files {ILDN_GLOB} in {D.data_dir} (python process_ildn.py)')
+    c = D.core()
+    p = D.pred()
+    uvar = 'pred_count_raw' if 'pred_count_raw' in p else 'pred_count'     # expected strokes (Poisson rate)
+    parts = [p[[uvar, 'obs_count']]]
+    ex = re.sub(r'_predictions\.nc$', '_predictions_extra.nc', D.pred_path)
+    if os.path.exists(ex):
+        parts.append(xr.open_dataset(ex)[[uvar, 'obs_count']].load())
+    pr = xr.concat(parts, dim='time').sortby('time')
+    years = sorted(set(files) & set(pd.DatetimeIndex(pr.time.values).year))
+    if not years:
+        raise Missing('a year with both ILDN data and model predictions')
+    lats, lons = c['lats'], c['lons']
+    win, hourly = [], []
+    for y in years:
+        with xr.open_dataset(files[y]) as f:
+            cnt = f['lightning_count'].astype('float32').load()
+            av = f['data_available'].astype('float32').load()
+        rs = f'{D.agg}h'
+        win.append(cnt.resample(time=rs).sum().where(av.resample(time=rs).sum() == D.agg))   # whole windows only
+        hb = cnt.isel(lat=np.where((cnt.lat >= ILDN_BOX[0] - 1e-6) & (cnt.lat <= ILDN_BOX[1] + 1e-6))[0],
+                      lon=np.where((cnt.lon >= ILDN_BOX[2] - 1e-6) & (cnt.lon <= ILDN_BOX[3] + 1e-6))[0])
+        hourly.append(hb.sum(['lat', 'lon']).where(av == 1).to_series())
+    ilw = (xr.concat(win, dim='time').reindex(time=pr.time.values)
+           .reindex(lat=lats, lon=lons, method='nearest', tolerance=0.01).transpose('time', 'lat', 'lon').values)
+    _bi = np.where((lats >= ILDN_BOX[0]) & (lats <= ILDN_BOX[1]))[0]
+    _bj = np.where((lons >= ILDN_BOX[2]) & (lons <= ILDN_BOX[3]))[0]
+    cov = (np.isfinite(ilw[:, _bi][:, :, _bj]).all(axis=(1, 2))
+           & np.isin(pd.DatetimeIndex(pr.time.values).month, MONTHS))           # windows ILDN covers
+    pr = pr.isel(time=np.where(cov)[0])
+    I_full = np.nan_to_num(ilw[cov]).astype('float32')
+    times = pd.DatetimeIndex(pr.time.values)
+    years = sorted(set(times.year))
+    covered = set(zip(times.year, times.month))
+    bi = np.where((lats >= ILDN_BOX[0]) & (lats <= ILDN_BOX[1]))[0]
+    bj = np.where((lons >= ILDN_BOX[2]) & (lons <= ILDN_BOX[3]))[0]
+    crop = lambda a: a[:, bi][:, :, bj]
+    fields = {'U-Net': crop(np.nan_to_num(pr[uvar].values)), 'WWLLN': crop(np.nan_to_num(pr['obs_count'].values))}
+    ds = D.prep()
+    ti = {t: i for i, t in enumerate(ds.time.values)}
+    ii = np.array([ti[t] for t in pr.time.values])
+    if 'r14_c' in c:
+        cp = np.nan_to_num(ds['cape'].values[ii]).clip(min=0) * np.nan_to_num(ds['precipitation'].values[ii]).clip(min=0)
+        fields['CAPE × P'] = crop(c['r14_c'] * cp)
+    mon = pd.DatetimeIndex(ds.time.values).month
+    fields['Climatology'] = crop(np.stack([c['clim_by_month'][m] for m in mon[ii]]))
+    I = crop(I_full)
+
+    def fss_mean(ob, eb):
+        s = fss_series(ob.astype('float32'), eb.astype('float32'), thr=0.5)
+        return float(np.nanmean(s)) if np.isfinite(s).any() else np.nan
+
+    def scores(Io, est):
+        from sklearn.metrics import roc_auc_score
+        ti_, te_ = Io.sum((1, 2)), est.sum((1, 2))
+        act = ti_ >= 1
+        ob = Io >= 1
+        f0 = ob.mean()
+        thr = np.quantile(est, 1 - f0) if 0 < f0 < 1 else np.inf
+        efm = est >= thr if thr > 0 else est > 0
+        return {'spearman_box_total': float(spearmanr(te_, ti_)[0]),
+                'auc_active_window': float(roc_auc_score(act, te_)) if 0 < act.sum() < len(act) else np.nan,
+                'fss_freq_matched': fss_mean(ob, efm), 'fss_ge1': fss_mean(ob, est >= 1),
+                'map_spearman': float(spearmanr(est.mean(0).ravel(), Io.mean(0).ravel())[0]),
+                'ratio_to_ildn': float(te_.sum() / max(ti_.sum(), 1e-9))}
+    groups = {str(y): times.year == y for y in years}
+    groups['all'] = np.ones(len(times), bool)
+    res = {g: {n: scores(I[m], f[m]) for n, f in fields.items()} for g, m in groups.items()}
+    for g, m in groups.items():
+        res[g]['_ildn'] = {'strokes_in_box': int(I[m].sum()), 'windows': int(m.sum())}
+    per_year = {y: sorted({m for (yy, m) in covered if yy == y}) for y in years}
+    period = '; '.join(f"{months_label(ms)} {y}" for y, ms in per_year.items() if ms)
+    print(f"  ILDN comparison: {period}", flush=True)
+    D._cache['ildn'] = {'I': I, 'fields': fields, 'times': times, 'years': years, 'scores': res,
+                        'blat': lats[bi], 'blon': lons[bj], 'il_hourly': pd.concat(hourly), 'period': period}
+    return D._cache['ildn']
+
+
+# ═════════════════════════════════════════════════════════════════════════════════════════════
+# Tables
+# ═════════════════════════════════════════════════════════════════════════════════════════════
+
+
+# ═════════════════════════════════════════════════════════════════════════════════════════════
+# Appendix
+# ═════════════════════════════════════════════════════════════════════════════════════════════
+
+
+# ═════════════════════════════════════════════════════════════════════════════════════════════
+# Optional analyses
+# ═════════════════════════════════════════════════════════════════════════════════════════════
+
+
+# ═════════════════════════════════════════════════════════════════════════════════════════════
+MONTHS = [10, 11, 12]
+
+# every name, also the _private helpers, for `from thesis_figures.common import *` in the figure files
+__all__ = [n for n in dir() if not n.startswith('__')]
