@@ -7,9 +7,9 @@ model still never sees lightning: the "past" is the weather inputs (ERA5, IMERG,
 A control run (--lag-control) has the same number of inputs, but the earlier slots hold inputs of RANDOM other
 windows: if the real history beats the control, the gain comes from the history and not from a bigger model.
 
-(a) FSS (3 × 3 cells) on the test year against the hours of history the model sees (0 h = the final model).
-(b) The gain in FSS over the final model, window by window (paired); an interval that crosses zero = no
-    significant gain. Several seeds of one setting are averaged window by window.
+One panel: FSS (3 × 3 cells) on the test year against the hours of history the model sees (0 h = the final
+model). The gain over the final model, compared window by window (paired), is printed and given in the caption:
+an interval that crosses zero = no significant gain. Several seeds of one setting are averaged window by window.
 
 Train the runs first (on EC2, from the repo folder, one after the other; the final model is not touched):
     python train_unet.py --inputs ours+burq+ir --lags 2                  # 12 h of history
@@ -85,8 +85,11 @@ def F13_storm_history(D):
     ctrl = sorted(k for k in res if k[1])
     xt = sorted({hours(n) for n, _ in res})
     dx = 0.012 * max(xt[-1], 12)                              # small offset so control and history do not overlap
+    gains = '; '.join(f"{hours(n)} h{' (control)' if ct else ''}: {res[(n, ct)]['gain'][0]:+.3f} "
+                      f"[{res[(n, ct)]['gain'][1]:+.3f}, {res[(n, ct)]['gain'][2]:+.3f}]"
+                      for n, ct in res if (n, ct) != (1, False))
     with plt.rc_context(rc):
-        fig, (ax, bx) = plt.subplots(1, 2, figsize=(W2, 2.9), gridspec_kw={'wspace': 0.32})
+        fig, ax = plt.subplots(figsize=(W1, 3.0))
         for keys, col, mk, lab, off in [(hist, F13_COLOURS['history'], 'o', 'U-Net with past inputs', 0),
                                         (ctrl, F13_COLOURS['control'], 's', 'Control: random past inputs', dx)]:
             if not keys:
@@ -95,32 +98,21 @@ def F13_storm_history(D):
             f = np.array([res[k]['fss'] for k in keys])
             ax.errorbar(x, f[:, 0], yerr=[f[:, 0] - f[:, 1], f[:, 2] - f[:, 0]], fmt=mk + ('-' if keys is hist else ''),
                         color=col, ms=5, lw=1.3, ecolor='black', elinewidth=0.9, capsize=3, label=lab, zorder=3)
-            gk = [k for k in keys if k != (1, False)]
-            if gk:
-                xg = np.array([hours(n) for n, _ in gk]) + off
-                g = np.array([res[k]['gain'] for k in gk])
-                bx.errorbar(xg, g[:, 0], yerr=[g[:, 0] - g[:, 1], g[:, 2] - g[:, 0]], fmt=mk, color=col, ms=5,
-                            ecolor='black', elinewidth=0.9, capsize=3, zorder=3)
-        bx.axhline(0, color='0.3', lw=0.9)
-        for a in (ax, bx):
-            a.set_xticks(xt); a.set_xlabel('Hours of past inputs the model sees')
-            a.set_xlim(xt[0] - 0.08 * max(xt[-1], 12), xt[-1] + 0.08 * max(xt[-1], 12))
-            a.yaxis.grid(True, ls='--', color='0.85', lw=0.6, zorder=0); a.set_axisbelow(True)
+        ax.set_xticks(xt); ax.set_xlabel('Hours of past inputs the model sees')
+        ax.set_xlim(xt[0] - 0.08 * max(xt[-1], 12), xt[-1] + 0.08 * max(xt[-1], 12))
+        ax.yaxis.grid(True, ls='--', color='0.85', lw=0.6, zorder=0); ax.set_axisbelow(True)
         ax.set_ylabel(f'FSS ({F13_SCALE} × {F13_SCALE} cells)')
-        bx.set_ylabel('FSS gain over the final model')
-        ax.set_title('(a) FSS', pad=4); bx.set_title('(b) Gain from the past inputs', pad=4)
-        ax.legend(loc='best', framealpha=0.9)
+        ax.legend(loc='lower center', bbox_to_anchor=(0.5, 1.02), ncol=1, frameon=False, borderaxespad=0)
     te = c['te_years']
     save(fig, 'F13_storm_history',
-         f"Does looking into the past help? The U-Net trained with the inputs of the previous {D.agg}-h windows stacked "
-         f"next to those of the current window (0 h: the final model, which sees only the current window). The model "
-         "never sees lightning; the past is the weather inputs of earlier windows. Squares: control runs with the same "
-         "number of inputs, filled with inputs of random other windows. (a) FSS "
-         f"({F13_SCALE} × {F13_SCALE} cells) on the {int(common.sum())} windows of the test year"
-         f"{'s' if len(te) > 1 else ''} {', '.join(map(str, te))} that every run covers; (b) its gain over the final "
-         f"model, window by window. Error bars: 95 % intervals from resampling {BLOCK_DAYS}-day blocks; an interval "
-         "that crosses zero in (b) means no significant gain. Runs with several random seeds are averaged window by "
-         "window.")
+         f"Does looking into the past help? FSS ({F13_SCALE} × {F13_SCALE} cells) of the U-Net trained with the inputs of "
+         f"the previous {D.agg}-h windows stacked next to those of the current window (0 h: the final model, which "
+         "sees only the current window), on the "
+         f"{int(common.sum())} windows of the test year{'s' if len(te) > 1 else ''} {', '.join(map(str, te))} that "
+         "every run covers. The model never sees lightning; the past is the weather inputs of earlier windows. "
+         "Square: a control run with the same number of inputs, filled with inputs of random other windows. Error "
+         f"bars: 95 % intervals from resampling {BLOCK_DAYS}-day blocks. Gain over the final model, compared window "
+         f"by window (paired, 95 % interval): {gains}. Runs with several random seeds are averaged window by window.")
 
 ITEM, make = 'F13', F13_storm_history
 
