@@ -34,7 +34,7 @@ F13_SCALE = 3                           # FSS neighbourhood (cells)
 F13_COLOURS = {'history': '#519F3E', 'control': '#8C8C8C'}   # the U-Net's green; control grey
 F13_SHOW_CONTROL = False                # True: also the control run (random past inputs) as a grey square
 # baselines as horizontal lines (they see no past weather; persistence IS the past: the previous window's lightning)
-F13_BASELINES = [('CAPE × P', '#3B76B0', '--'), ('Persistence', '#EE8636', '-.'), ('Climatology', '#8C8C8C', ':')]
+F13_BASELINES = [('CAPE × P', '#3B76B0', '--')]   # more, e.g. ('Persistence', '#EE8636', '-.'), ('Climatology', '#8C8C8C', ':')
 F13_FONTS = ['Times New Roman', 'Times', 'Liberation Serif', 'Nimbus Roman', 'STIXGeneral']
 
 
@@ -133,9 +133,11 @@ def F13_storm_history(D):
          "every run covers. The model never sees lightning; the past is the weather inputs of earlier windows. "
          + ("Square: a control run with the same number of inputs, filled with inputs of random other windows. "
             if F13_SHOW_CONTROL else "")
-         + ("Horizontal lines: " + ', '.join(f"{b} ({base_res[b][0]:.2f})" for b in base_res) + " on the same windows, "
-            "with their 95 % intervals shaded; persistence is the observed lightning of the previous window. "
-            if base_res else "")
+         + (("Horizontal lines: " if len(base_res) > 1 else "Dashed line: ")
+            + ', '.join(f"{b} ({base_res[b][0]:.2f})" for b in base_res) + " on the same windows, with "
+            + ("their 95 % intervals" if len(base_res) > 1 else "its 95 % interval") + " shaded"
+            + ("; persistence is the observed lightning of the previous window" if 'Persistence' in base_res else "")
+            + ". " if base_res else "")
          + f"Error bars: 95 % intervals from resampling {BLOCK_DAYS}-day blocks. Gain over the final model, compared window "
          f"by window (paired, 95 % interval): {gains}. Runs with several random seeds are averaged window by window.")
 
