@@ -27,6 +27,7 @@ F5_DIFF_LIMIT = 1.0                     # ± colour-scale limit (strokes km⁻²
 F5_OBS_LIMITS = 'F1'                    # observed panel, log scale: 'F1' = the same as Figure 1, or e.g. (1e-5, 1e1)
 F5_FONTS = ['Times New Roman', 'Times', 'Liberation Serif', 'Nimbus Roman', 'STIXGeneral']   # as Figure 7
 F5_NOT_SIG = '0.45'                     # colour of the dots on cells without a significant difference
+F5_LAND = LAND_LSM                      # land: land–sea mask ≥ this, sea: below (as Figure 6)
 
 
 def _nice(x):
@@ -35,6 +36,22 @@ def _nice(x):
         return 1.0
     e = 10 ** np.floor(np.log10(x))
     return next(m * e for m in (1, 2, 2.5, 5, 10) if m * e >= x)
+
+
+def _domain_bias(d, sig, lsm):
+    """mean bias (model − observed) of all cells and of the significant cells only (as Jones et al., Table 3), with
+    the number and % of significant cells, for all cells, land and sea"""
+    doms = [('All cells', np.isfinite(d))]
+    if lsm is not None:
+        doms += [('Land', np.isfinite(d) & (lsm >= F5_LAND)), ('Sea', np.isfinite(d) & (lsm < F5_LAND))]
+    out = {}
+    for name, m in doms:
+        ms = m & sig
+        out[name] = {'n_cells': int(m.sum()), 'n_significant': int(ms.sum()),
+                     'pct_significant': float(100 * ms.sum() / max(m.sum(), 1)),
+                     'mean_bias': float(d[m].mean()) if m.any() else float('nan'),
+                     'mean_bias_significant': float(d[ms].mean()) if ms.any() else float('nan')}
+    return out
 
 
 def _boot_ci_map(d, blocks, n=N_BOOT, seed=0):
@@ -96,7 +113,7 @@ def F5_bias_maps(D):
                 ax.set_title(f"({'abcdefgh'[i]}) {title} − observed", pad=3)
                 ext = 'both'
                 stats[title] = {'mean_bias': float(np.mean(d)), 'mean_ratio': float(np.mean(pred) / max(np.mean(c['obs']), 1e-12)),
-                                'frac_significant': float(1 - ns.mean())}
+                                'frac_significant': float(1 - ns.mean()), 'domains': _domain_bias(d, ~ns, c['lsm'])}
             cax = fig.add_axes(crect(r, k))
             cb = fig.colorbar(im, cax=cax, extend=ext)
             if i == 0:
@@ -108,6 +125,12 @@ def F5_bias_maps(D):
             cb.set_label('strokes km$^{-2}$ yr$^{-1}$', fontsize=7.5); cb.ax.tick_params(labelsize=7)
             cb.outline.set_linewidth(0.5)
     NUMBERS['F5'] = {**stats, 'colour_limit': float(lim)}
+    print(f"\n  F5 bias by domain (strokes km⁻² yr⁻¹; land: land–sea mask ≥ {F5_LAND:g}):")
+    print(f"    {'model':<24}{'domain':<11}{'mean bias':>10}{'mean bias, significant cells':>30}   cells significant")
+    for t, s in stats.items():
+        for name, v in s['domains'].items():
+            print(f"    {t:<24}{name:<11}{v['mean_bias']:>+10.3f}{v['mean_bias_significant']:>+30.3f}   "
+                  f"{v['n_significant']:,} of {v['n_cells']:,} ({v['pct_significant']:.1f} %)")
     te = c['te_years']
     save(fig, 'F05_bias_maps',
          f"(a) Observed mean WWLLN stroke density in the test year{'s' if len(te) > 1 else ''} "
