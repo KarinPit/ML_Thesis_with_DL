@@ -81,6 +81,12 @@ def T1_data(D):
                                      'Native temporal\nresolution'],
                  rows, ['l', 'l', 'c', 'c', 'c'], title=T1_TITLE[0] if T1_TITLE else None,
                  subtitle=T1_TITLE[1] if T1_TITLE else None, note=note, footnotes=foot, width=T1_WIDTH)
+    table_docx('T1_data_sources', ['Data set', 'Variable', 'Units', 'Native spatial\nresolution',
+                                   'Native temporal\nresolution'],
+               [[v.replace('0.25° × 0.25°', '0.25°\u00a0×\u00a00.25°').replace('0.1° × 0.1°', '0.1°\u00a0×\u00a00.1°')
+                 for v in r] for r in rows], ['l', 'l', 'c', 'c', 'c'], [0.92, 2.71, 0.6, 1.01, 1.03],
+               title=T1_TITLE[0] if T1_TITLE else None, subtitle=T1_TITLE[1] if T1_TITLE else None, note=note,
+               footnotes=foot)
     df = pd.DataFrame(plain, columns=['Data set', 'Variable', 'Units', 'Native spatial resolution',
                                       'Native temporal resolution', 'Log-transformed', 'Derived from ERA5 profiles'])
     write_table('T1_data_sources', df, 'Data sources used in this study. ' + note)

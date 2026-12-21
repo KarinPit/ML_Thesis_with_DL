@@ -25,6 +25,7 @@ To change how a figure looks, edit its file below. Colours, sizes, fonts and the
     F11  f11_importance.py                  Figure 11: input importance (permutation)
     F12  f12_ildn.py                        Figure 12: comparison with the Israeli network (ILDN)
     F13  f13_storm_history.py               Figure 13: storm history (previous windows as inputs)
+    F14  f14_scores_bars.py                 Figure 14: FSS, pooled FSS and F1 of the U-Net and the baselines (bars)
     T1   t1_data_sources.py                 Table 1: data sources
     T2   t2_model_training.py               Table 2: model and training settings
     T3   t3_scores.py                       Table 3: scores on the test year

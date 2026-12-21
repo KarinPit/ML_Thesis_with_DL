@@ -345,11 +345,14 @@ TABLE_FONT = 'STIXGeneral'    # a Times-like serif that comes with matplotlib
 TABLE_FS = 9                  # font size (pt)
 
 
-def table_figure(name, columns, rows, align, title=None, subtitle=None, note=None, footnotes=(), width=W2):
+def table_figure(name, columns, rows, align, title=None, subtitle=None, note=None, footnotes=(), width=W2,
+                 head_align=None, spread=True):
     r"""A table as a picture (PNG + PDF in tables/): pale panel, serif text, a rule under the title, a thin rule
     under the column headings and a heavy rule under the last row, then the note — like Table 1 of
     Jones et al. (2026). columns: headings ('\n' for two lines); rows: lists of strings (mathtext allowed, '' =
-    empty cell); align: 'l' or 'c' per column; footnotes: lines after the note (start with $^{\mathrm{a}}$ …)."""
+    empty cell); align: 'l' or 'c' per column; head_align: the same for the headings (default: first left, the
+    others centred); spread: spread the columns over the width (else 0.3 in between them); footnotes: lines
+    after the note (start with $^{\mathrm{a}}$ …)."""
     rc = {'font.family': TABLE_FONT, 'mathtext.fontset': 'stix', 'font.size': TABLE_FS}
     with plt.rc_context(rc):
         fs, lh = TABLE_FS, TABLE_FS * 1.32 / 72                 # font size, line height (in)
@@ -363,10 +366,11 @@ def table_figure(name, columns, rows, align, title=None, subtitle=None, note=Non
             return tmp.text(0, 0, t, fontsize=fs, **k).get_window_extent(r).width / tmp.dpi
 
         ncol = len(columns)
-        colw = [max([wid(l) for l in str(c).split('\n')] + [wid(str(row[j])) for row in rows]) for j, c in
-                enumerate(columns)]
-        gap = (width - 2 * pad - sum(colw)) / max(ncol - 1, 1)
-        if gap < 0.12:
+        colw = [max([wid(l) for l in str(c).split('\n')] + [wid(l) for row in rows for l in str(row[j]).split('\n')])
+                for j, c in enumerate(columns)]
+        rh = [row_h + (max(str(v).count('\n') for v in row)) * lh for row in rows]   # '\n' in a cell: more lines
+        gap = (width - 2 * pad - sum(colw)) / max(ncol - 1, 1) if spread else 0.3
+        if gap < 0.12 or (not spread and sum(colw) + gap * (ncol - 1) > width - 2 * pad):
             raise ValueError(f'table {name}: {width} in is too narrow ({sum(colw) + 2 * pad:.2f} in of text)')
         xs = [pad + sum(colw[:j]) + gap * j for j in range(ncol)]
 
@@ -386,7 +390,7 @@ def table_figure(name, columns, rows, align, title=None, subtitle=None, note=Non
         foot_lines = [l for f in footnotes for l in wrap(f)]
         n_head = max(len(str(c).split('\n')) for c in columns)
         plt.close(tmp)
-        h = (top + (2 * lh + 0.06 if title else 0) + 0.06 + n_head * lh + 0.07 + 0.04 + len(rows) * row_h + 0.05
+        h = (top + (2 * lh + 0.06 if title else 0) + 0.06 + n_head * lh + 0.07 + 0.04 + sum(rh) + 0.05
              + 0.07 + (len(note_lines) + len(foot_lines)) * lh + 0.10)
         fig = plt.figure(figsize=(width, h), facecolor=TABLE_BG)
         ax = fig.add_axes([0, 0, 1, 1]); ax.set_xlim(0, width); ax.set_ylim(h, 0); ax.axis('off')
@@ -394,41 +398,212 @@ def table_figure(name, columns, rows, align, title=None, subtitle=None, note=Non
         rule = lambda y, lw: ax.plot([0, width], [y, y], color='black', lw=lw, solid_capstyle='butt')
         y = top
         if title:
-            T(pad, y + lh / 2, title, fontweight='bold', va='center'); y += lh
+            T(pad, y + lh / 2, title, fontweight='bold', va='center_baseline'); y += lh
             if subtitle:
-                T(pad, y + lh / 2, subtitle, style='italic', va='center')
+                T(pad, y + lh / 2, subtitle, style='italic', va='center_baseline')
             y += lh + 0.06
         rule(y, 0.6); y += 0.06
         y_head = y + n_head * lh                                # headings sit on the lowest line
-        for j, c in enumerate(columns):
-            xc = xs[j] + (colw[j] / 2 if align[j] == 'c' or j > 0 else 0)
-            T(xc, y_head - 0.02, str(c), ha='center' if j > 0 else 'left', va='bottom', linespacing=1.2,
-              multialignment='center')
+        head_align = head_align or ['l'] + ['c'] * (ncol - 1)
+        for j, c in enumerate(columns):                   # one text per line, all on common baselines
+            ctr = head_align[j] == 'c'
+            lines = str(c).split('\n')
+            for i, line in enumerate(lines):
+                T(xs[j] + (colw[j] / 2 if ctr else 0), y_head - (len(lines) - i - 0.5) * lh, line,
+                  ha='center' if ctr else 'left', va='center_baseline')
         y = y_head + 0.07
         rule(y, 0.35); y += 0.04
-        for row in rows:
-            yc = y + row_h / 2
+        for row, hr in zip(rows, rh):                     # every cell starts on the row's first baseline
             for j, v in enumerate(row):
-                if v:
-                    xc = xs[j] + colw[j] / 2 if align[j] == 'c' else xs[j]
-                    T(xc, yc, str(v), ha='center' if align[j] == 'c' else 'left', va='center')
-            y += row_h
+                xc = xs[j] + colw[j] / 2 if align[j] == 'c' else xs[j]
+                for i, line in enumerate(str(v).split('\n') if v else []):
+                    T(xc, y + row_h / 2 + i * lh, line, ha='center' if align[j] == 'c' else 'left',
+                      va='center_baseline')
+            y += hr
         y += 0.05
         rule(y, 1.2); y += 0.07
         for k, line in enumerate(note_lines):
             x0 = pad
             if k == 0:
-                T(pad, y + lh / 2, note_lead, style='italic', va='center')
+                T(pad, y + lh / 2, note_lead, style='italic', va='center_baseline')
                 x0 = pad + wid_ext(ax, fig, note_lead, fs) + space
-            T(x0, y + lh / 2, line, va='center'); y += lh
+            T(x0, y + lh / 2, line, va='center_baseline'); y += lh
         for line in foot_lines:
-            T(pad, y + lh / 2, line, va='center'); y += lh
+            T(pad, y + lh / 2, line, va='center_baseline'); y += lh
         tdir = out('tables'); os.makedirs(tdir, exist_ok=True)
         for ext, kw in (('png', {'dpi': 300}), ('pdf', {})):
             fig.savefig(os.path.join(tdir, f'{name}.{ext}'), facecolor=TABLE_BG, **kw)
         plt.close(fig)
     print(f"  saved tables/{name}.png / .pdf (AGU style)", flush=True)
 
+
+
+def _docx_runs(par, text, size, **k):
+    r"""add text to a python-docx paragraph; '$^{…}$' (mathtext superscripts, also $^{\mathrm{a}}$) become superscripts"""
+    from docx.shared import Pt
+    for i, part in enumerate(re.split(r'\$\^\{(.+?)\}\$', str(text))):
+        if not part:
+            continue
+        sup = i % 2 == 1
+        r = par.add_run(re.sub(r'\\mathrm\{(.+?)\}', r'\1', part) if sup else part)
+        r.font.size, r.font.name, r.font.superscript = Pt(size), 'Times New Roman', sup or None
+        for a, v in k.items():
+            setattr(r.font, a, v)
+
+
+def table_docx(name, columns, rows, align, widths, title=None, subtitle=None, note=None, footnotes=(),
+               head_align=None, size=9):
+    """The same table as table_figure, as a Word table (tables/<name>.docx) with the same look: pale panel, Times
+    New Roman, the three rules. Copy it into the thesis with Keep Source Formatting. widths: inches per column
+    (A4 with 1-in margins has 6.27 in). Needs python-docx (pip install python-docx); skipped without it."""
+    try:
+        from docx import Document
+        from docx.shared import Pt, Inches, Cm
+        from docx.enum.text import WD_ALIGN_PARAGRAPH
+        from docx.enum.table import WD_ALIGN_VERTICAL
+        from docx.oxml import OxmlElement
+        from docx.oxml.ns import qn
+    except ImportError:
+        print(f"  ({name}.docx skipped: pip install python-docx to also get the Word table)", flush=True)
+        return
+    def put(parent, el, successors):                      # insert in the order the Word schema wants
+        nxt = [ch for ch in parent if ch.tag in {qn(f'w:{t}') for t in successors}]
+        (nxt[0].addprevious(el) if nxt else parent.append(el))
+
+    TC_AFTER_BORDERS = ['shd', 'noWrap', 'tcMar', 'textDirection', 'tcFitText', 'vAlign', 'hideMark']
+    doc = Document()
+    for z in doc.settings.element.findall(qn('w:zoom')):
+        z.set(qn('w:percent'), '100')
+    sec = doc.sections[0]
+    sec.page_width, sec.page_height = Cm(21.0), Cm(29.7)
+    sec.left_margin = sec.right_margin = sec.top_margin = sec.bottom_margin = Inches(1)
+    ncol = len(columns)
+    t = doc.add_table(rows=0, cols=ncol)
+    t.autofit = False
+    for j, w in enumerate(widths):                        # the grid, so every program keeps the widths
+        t.columns[j].width = Inches(w)
+    tblPr = t._tbl.tblPr
+    tw = tblPr.find(qn('w:tblW'))
+    if tw is None:
+        tw = OxmlElement('w:tblW'); put(tblPr, tw, ['jc', 'tblCellSpacing', 'tblInd', 'tblBorders', 'shd',
+                                                     'tblLayout', 'tblCellMar', 'tblLook'])
+    tw.set(qn('w:w'), str(int(round(sum(widths) * 1440)))); tw.set(qn('w:type'), 'dxa')
+    # (t.autofit = False above already fixes the layout: <w:tblLayout w:type="fixed"/>)
+    borders = OxmlElement('w:tblBorders')
+    for side in ('top', 'left', 'bottom', 'right', 'insideH', 'insideV'):
+        e = OxmlElement(f'w:{side}'); e.set(qn('w:val'), 'nil'); borders.append(e)
+    put(tblPr, borders, ['shd', 'tblLayout', 'tblCellMar', 'tblLook', 'tblCaption', 'tblDescription'])
+    mar = OxmlElement('w:tblCellMar')
+    for side, v in (('top', 20), ('left', 70), ('bottom', 20), ('right', 70)):
+        e = OxmlElement(f'w:{side}'); e.set(qn('w:w'), str(v)); e.set(qn('w:type'), 'dxa'); mar.append(e)
+    put(tblPr, mar, ['tblLook', 'tblCaption', 'tblDescription'])
+    AL = {'l': WD_ALIGN_PARAGRAPH.LEFT, 'c': WD_ALIGN_PARAGRAPH.CENTER}
+
+    def style(cell, bottom=None, w=None):
+        tcPr = cell._tc.get_or_add_tcPr()
+        shd = OxmlElement('w:shd'); shd.set(qn('w:val'), 'clear'); shd.set(qn('w:color'), 'auto')
+        shd.set(qn('w:fill'), TABLE_BG.lstrip('#')); put(tcPr, shd, TC_AFTER_BORDERS[1:])
+        if bottom:
+            b = OxmlElement('w:tcBorders'); e = OxmlElement('w:bottom')
+            e.set(qn('w:val'), 'single'); e.set(qn('w:sz'), str(bottom)); e.set(qn('w:color'), '000000')
+            b.append(e); put(tcPr, b, TC_AFTER_BORDERS)
+        if w is not None:
+            cell.width = Inches(w)
+
+    def par(cell, first=True, before=2.5, after=2.5, al='l', hang=False):
+        p = cell.paragraphs[0] if first else cell.add_paragraph()
+        p.alignment = AL[al]
+        f = p.paragraph_format
+        f.space_before, f.space_after = Pt(before), Pt(after)
+        if hang:
+            f.left_indent, f.first_line_indent = Inches(0.25), Inches(-0.25)
+        return p
+
+    def full_row(bottom=None):
+        r = t.add_row()
+        for j, cl in enumerate(r.cells):
+            cl.width = Inches(widths[j])
+        cell = r.cells[0].merge(r.cells[-1])
+        style(cell, bottom)
+        return cell
+    if title:
+        cell = full_row(bottom=6)
+        _docx_runs(par(cell, before=4, after=0), title, size, bold=True)
+        if subtitle:
+            _docx_runs(par(cell, first=False, before=0, after=4), subtitle, size, italic=True)
+    head_align = head_align or ['l'] + ['c'] * (ncol - 1)
+    r = t.add_row()
+    for j, h in enumerate(columns):
+        cl = r.cells[j]; style(cl, bottom=4, w=widths[j]); cl.vertical_alignment = WD_ALIGN_VERTICAL.BOTTOM
+        p = par(cl, al=head_align[j])
+        for k, line in enumerate(str(h).split('\n')):      # keep the heading's own line breaks
+            if k:
+                p.add_run().add_break()
+            _docx_runs(p, line, size)
+    for i, row in enumerate(rows):
+        r = t.add_row()
+        for j, v in enumerate(row):
+            cl = r.cells[j]; style(cl, bottom=12 if i == len(rows) - 1 else None, w=widths[j])
+            cl.vertical_alignment = WD_ALIGN_VERTICAL.TOP
+            _docx_runs(par(cl, al=align[j], hang=align[j] == 'l' and j > 0), re.sub(r'\n\s*', ' ', str(v)), size)
+    if note or footnotes:
+        cell = full_row()
+        if note:
+            p = par(cell, before=4, after=1)
+            _docx_runs(p, 'Note. ', size, italic=True); _docx_runs(p, note, size)
+        for k, fn in enumerate(footnotes):
+            _docx_runs(par(cell, first=not note and k == 0, before=0, after=4 if k == len(footnotes) - 1 else 0), fn, size)
+    tdir = out('tables'); os.makedirs(tdir, exist_ok=True)
+    doc.save(os.path.join(tdir, name + '.docx'))
+    print(f"  saved tables/{name}.docx (Word table)", flush=True)
+
+
+def window_parts(obs, pred, valid=None, thr=THR, w=WIN):
+    """per window: FSS numerator and denominator (w × w cells), hits, misses and false alarms (cell by cell);
+    windows outside `valid` count zero"""
+    ob, pb = obs >= thr, pred >= thr
+    of = uniform_filter(ob.astype('float32'), size=(1, w, w), mode='constant')
+    pf = uniform_filter(pb.astype('float32'), size=(1, w, w), mode='constant')
+    parts = {'num': ((pf - of) ** 2).sum((1, 2)), 'den': (pf ** 2 + of ** 2).sum((1, 2)),
+             'h': (ob & pb).sum((1, 2)).astype(float), 'm': (ob & ~pb).sum((1, 2)).astype(float),
+             'f': (~ob & pb).sum((1, 2)).astype(float)}
+    if valid is not None:
+        parts = {k: np.where(valid, v, 0.0) for k, v in parts.items()}
+    return parts
+
+
+def boot_stat(stat, arrays, blocks, n=N_BOOT, seed=0):
+    """stat(*sums) of per-window parts summed over all windows, with its 95 % interval from resampling whole
+    blocks — for pooled scores (pooled FSS, F1 …): returns value, low, high"""
+    ub, inv = np.unique(blocks, return_inverse=True)
+    sums = [np.bincount(inv, a, minlength=len(ub)) for a in arrays]
+    with np.errstate(invalid='ignore', divide='ignore'):
+        point = stat(*[s.sum() for s in sums])
+        idx = np.random.default_rng(seed).integers(0, len(ub), (n, len(ub)))
+        b = stat(*[s[idx].sum(1) for s in sums])
+    return float(point), *np.nanpercentile(b, [2.5, 97.5])
+
+
+POOLED_FSS = lambda num, den: 1 - num / den
+F1_SCORE = lambda h, m, f: 2 * h / (2 * h + m + f)
+
+
+def run_info(D):
+    """which model the predictions file comes from (printed by T3, so the scores can be checked)"""
+    A = D.A or {}
+    hp = A.get('hyperparams') if isinstance(A.get('hyperparams'), dict) else {}
+    tr = A.get('training') if isinstance(A.get('training'), dict) else {}
+    md = A.get('model') if isinstance(A.get('model'), dict) else {}
+    when = pd.Timestamp(os.path.getmtime(D.pred_path), unit='s').strftime('%Y-%m-%d %H:%M') if D.pred_path else '?'
+    info = {'file': os.path.basename(D.pred_path or '?'), 'written': when,
+            'inputs': len(A.get('features') or []), 'seed': hp.get('seed'), 'parameters': md.get('n_params'),
+            'train_years': A.get('train_years'), 'val_years': A.get('val_years'), 'test_years': A.get('test_years'),
+            'best_epoch': tr.get('best_epoch'), 'epochs_run': tr.get('epochs_run'), 'target': A.get('target', 'wwlln')}
+    NUMBERS['run'] = info
+    return ("  model of these scores: " + info['file'] + f" (written {when})\n"
+            f"    {info['inputs']} inputs, seed {info['seed']}, {info['parameters']} parameters, target {info['target']}, "
+            f"best epoch {info['best_epoch']} of {info['epochs_run']}\n"
+            f"    training {info['train_years']}, validation {info['val_years']}, test {info['test_years']}")
 
 def wid_ext(ax, fig, text, fs, **k):
     """width (in) of a text in an existing figure (used for the italic 'Note.' lead)"""
