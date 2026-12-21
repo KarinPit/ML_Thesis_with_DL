@@ -12,6 +12,7 @@ import thesis_figures.common as C
 MODULES = {
     'F1': 'f01_lightning_climatology',
     'F2': 'f02_pipeline',
+    'F2B': 'f02b_input_levels',
     'F3': 'f03_ablation',
     'F4': 'f04_fss_vs_scale',
     'F5': 'f05_bias_maps',
@@ -39,6 +40,7 @@ MODULES = {
     'O2': 'o2_learning_curve',
     'O3': 'o3_receptive_field',
     'O4': 'o4_day_night',
+    'P2': 'p2_figure2_pieces',     # pieces for the hand-made Figure 2 (only with --only P2)
 }
 
 
@@ -106,7 +108,7 @@ def main(only=None):
     if C.VAL_MODE and not os.path.exists(D.pred_path or ''):
         sys.exit(f"{D.pred_path} not found — run train_unet.py once more (with the same options): it now also "
                  f"saves the validation-year predictions. No retraining needed.")
-    todo = [k.upper() for k in args.only] if args.only else (VAL_ITEMS if C.VAL_MODE else list(ITEMS))
+    todo = [k.upper() for k in args.only] if args.only else (VAL_ITEMS if C.VAL_MODE else [k for k in ITEMS if not k.startswith('P')])
     unknown = [k for k in todo if k not in ITEMS]
     if unknown:
         sys.exit(f"unknown items {unknown}; use --list")

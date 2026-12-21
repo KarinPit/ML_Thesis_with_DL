@@ -338,6 +338,105 @@ def write_table(name, df, caption, latex_cols=None, col_format=None):
     print(f"  saved tables/{name}.tex / .csv", flush=True)
 
 
+
+# ── tables drawn as pictures, in the style of the AGU journals (JGR: Atmospheres) ──
+TABLE_BG = '#F3F6FA'          # pale blue-grey panel
+TABLE_FONT = 'STIXGeneral'    # a Times-like serif that comes with matplotlib
+TABLE_FS = 9                  # font size (pt)
+
+
+def table_figure(name, columns, rows, align, title=None, subtitle=None, note=None, footnotes=(), width=W2):
+    r"""A table as a picture (PNG + PDF in tables/): pale panel, serif text, a rule under the title, a thin rule
+    under the column headings and a heavy rule under the last row, then the note — like Table 1 of
+    Jones et al. (2026). columns: headings ('\n' for two lines); rows: lists of strings (mathtext allowed, '' =
+    empty cell); align: 'l' or 'c' per column; footnotes: lines after the note (start with $^{\mathrm{a}}$ …)."""
+    rc = {'font.family': TABLE_FONT, 'mathtext.fontset': 'stix', 'font.size': TABLE_FS}
+    with plt.rc_context(rc):
+        fs, lh = TABLE_FS, TABLE_FS * 1.32 / 72                 # font size, line height (in)
+        row_h = TABLE_FS * 1.85 / 72
+        pad, top = 0.11, 0.10
+        tmp = plt.figure(figsize=(width, 2)); r = tmp.canvas.get_renderer()
+
+        def wid(t, **k):
+            if not t:
+                return 0.0
+            return tmp.text(0, 0, t, fontsize=fs, **k).get_window_extent(r).width / tmp.dpi
+
+        ncol = len(columns)
+        colw = [max([wid(l) for l in str(c).split('\n')] + [wid(str(row[j])) for row in rows]) for j, c in
+                enumerate(columns)]
+        gap = (width - 2 * pad - sum(colw)) / max(ncol - 1, 1)
+        if gap < 0.12:
+            raise ValueError(f'table {name}: {width} in is too narrow ({sum(colw) + 2 * pad:.2f} in of text)')
+        xs = [pad + sum(colw[:j]) + gap * j for j in range(ncol)]
+
+        def wrap(text, first_indent=0.0, **k):           # greedy wrap to the panel width
+            lines, cur, avail = [], '', width - 2 * pad - first_indent
+            for word in text.split(' '):
+                trial = (cur + ' ' + word).strip()
+                if cur and wid(trial, **k) > avail:
+                    lines.append(cur); cur, avail = word, width - 2 * pad
+                else:
+                    cur = trial
+            return lines + ([cur] if cur else [])
+
+        note_lead = 'Note.'
+        space = fs * 0.28 / 72                                    # a word space (in)
+        note_lines = wrap(note, first_indent=wid(note_lead, style='italic') + space) if note else []
+        foot_lines = [l for f in footnotes for l in wrap(f)]
+        n_head = max(len(str(c).split('\n')) for c in columns)
+        plt.close(tmp)
+        h = (top + (2 * lh + 0.06 if title else 0) + 0.06 + n_head * lh + 0.07 + 0.04 + len(rows) * row_h + 0.05
+             + 0.07 + (len(note_lines) + len(foot_lines)) * lh + 0.10)
+        fig = plt.figure(figsize=(width, h), facecolor=TABLE_BG)
+        ax = fig.add_axes([0, 0, 1, 1]); ax.set_xlim(0, width); ax.set_ylim(h, 0); ax.axis('off')
+        T = lambda x, y, t, **k: ax.text(x, y, t, fontsize=fs, color='black', **k)
+        rule = lambda y, lw: ax.plot([0, width], [y, y], color='black', lw=lw, solid_capstyle='butt')
+        y = top
+        if title:
+            T(pad, y + lh / 2, title, fontweight='bold', va='center'); y += lh
+            if subtitle:
+                T(pad, y + lh / 2, subtitle, style='italic', va='center')
+            y += lh + 0.06
+        rule(y, 0.6); y += 0.06
+        y_head = y + n_head * lh                                # headings sit on the lowest line
+        for j, c in enumerate(columns):
+            xc = xs[j] + (colw[j] / 2 if align[j] == 'c' or j > 0 else 0)
+            T(xc, y_head - 0.02, str(c), ha='center' if j > 0 else 'left', va='bottom', linespacing=1.2,
+              multialignment='center')
+        y = y_head + 0.07
+        rule(y, 0.35); y += 0.04
+        for row in rows:
+            yc = y + row_h / 2
+            for j, v in enumerate(row):
+                if v:
+                    xc = xs[j] + colw[j] / 2 if align[j] == 'c' else xs[j]
+                    T(xc, yc, str(v), ha='center' if align[j] == 'c' else 'left', va='center')
+            y += row_h
+        y += 0.05
+        rule(y, 1.2); y += 0.07
+        for k, line in enumerate(note_lines):
+            x0 = pad
+            if k == 0:
+                T(pad, y + lh / 2, note_lead, style='italic', va='center')
+                x0 = pad + wid_ext(ax, fig, note_lead, fs) + space
+            T(x0, y + lh / 2, line, va='center'); y += lh
+        for line in foot_lines:
+            T(pad, y + lh / 2, line, va='center'); y += lh
+        tdir = out('tables'); os.makedirs(tdir, exist_ok=True)
+        for ext, kw in (('png', {'dpi': 300}), ('pdf', {})):
+            fig.savefig(os.path.join(tdir, f'{name}.{ext}'), facecolor=TABLE_BG, **kw)
+        plt.close(fig)
+    print(f"  saved tables/{name}.png / .pdf (AGU style)", flush=True)
+
+
+def wid_ext(ax, fig, text, fs, **k):
+    """width (in) of a text in an existing figure (used for the italic 'Note.' lead)"""
+    t = ax.text(0, 0, text, fontsize=fs, style='italic', **k)
+    w = t.get_window_extent(fig.canvas.get_renderer()).width / fig.dpi
+    t.remove()
+    return w
+
 def block_ids(times):
     t = pd.DatetimeIndex(times)
     start = pd.to_datetime([f'{y}-{m:02d}-01' for y, m in zip(t.year, np.full(len(t), MONTHS[0]))])

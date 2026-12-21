@@ -13,6 +13,7 @@ To change how a figure looks, edit its file below. Colours, sizes, fonts and the
 
     F1   f01_lightning_climatology.py       Figure 1: mean WWLLN lightning density, (a) whole domain, (b) Israel area
     F2   f02_pipeline.py                    Figure 2: data and model pipeline
+    F2B  f02b_input_levels.py               Figure 2b: which part of the air column each input describes
     F3   f03_ablation.py                    Figure 3: ablation (what each change added)
     F4   f04_fss_vs_scale.py                Figure 4: FSS against neighbourhood size, difference to baselines, by season
     F5   f05_bias_maps.py                   Figure 5: observed density and bias maps (U-Net, CAPE × P)
@@ -40,4 +41,5 @@ To change how a figure looks, edit its file below. Colours, sizes, fonts and the
     O2   o2_learning_curve.py               Optional O2: learning curve (number of training years)
     O3   o3_receptive_field.py              Optional O3: receptive field
     O4   o4_day_night.py                    Optional O4: FSS by window start time (day / night)
+    P2   p2_figure2_pieces.py               Pieces for the hand-made Figure 2 (PowerPoint); only with --only P2
 """
