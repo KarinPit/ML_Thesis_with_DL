@@ -32,6 +32,9 @@ from matplotlib import font_manager
 # ── settings for this figure ────────────────────────────────────────────────────────────────
 F13_SCALE = 3                           # FSS neighbourhood (cells)
 F13_COLOURS = {'history': '#519F3E', 'control': '#8C8C8C'}   # the U-Net's green; control grey
+F13_SHOW_CONTROL = False                # True: also the control run (random past inputs) as a grey square
+# baselines as horizontal lines (they see no past weather; persistence IS the past: the previous window's lightning)
+F13_BASELINES = [('CAPE × P', '#3B76B0', '--'), ('Persistence', '#EE8636', '-.'), ('Climatology', '#8C8C8C', ':')]
 F13_FONTS = ['Times New Roman', 'Times', 'Liberation Serif', 'Nimbus Roman', 'STIXGeneral']
 
 
@@ -82,14 +85,27 @@ def F13_storm_history(D):
     rc = {'font.family': serif, 'mathtext.fontset': 'stix', 'font.size': 9, 'axes.labelsize': 9,
           'xtick.labelsize': 8.5, 'ytick.labelsize': 8.5, 'legend.fontsize': 8, 'axes.titlesize': 9.5}
     hist = sorted(k for k in res if not k[1])
-    ctrl = sorted(k for k in res if k[1])
+    ctrl = sorted(k for k in res if k[1]) if F13_SHOW_CONTROL else []
+    base_res = {}
+    for b, col, ls in F13_BASELINES:
+        if b not in c['M']:
+            continue
+        v = D.valid(b, c)
+        base_res[b] = mean_ci(fss_series(obs, c['M'][b], w=F13_SCALE, valid=common if v is None else common & v), blocks)
+        print(f"    {b:<12} FSS {base_res[b][0]:.3f} [{base_res[b][1]:.3f}, {base_res[b][2]:.3f}]", flush=True)
+    NUMBERS['F13']['baselines'] = {b: [float(x) for x in v] for b, v in base_res.items()}
     xt = sorted({hours(n) for n, _ in res})
     dx = 0.012 * max(xt[-1], 12)                              # small offset so control and history do not overlap
     gains = '; '.join(f"{hours(n)} h{' (control)' if ct else ''}: {res[(n, ct)]['gain'][0]:+.3f} "
                       f"[{res[(n, ct)]['gain'][1]:+.3f}, {res[(n, ct)]['gain'][2]:+.3f}]"
-                      for n, ct in res if (n, ct) != (1, False))
+                      for n, ct in res if (n, ct) != (1, False) and (F13_SHOW_CONTROL or not ct))
     with plt.rc_context(rc):
         fig, ax = plt.subplots(figsize=(W1, 3.0))
+        for b, col, ls in F13_BASELINES:
+            if b in base_res:
+                m, lo, hi = base_res[b]
+                ax.axhspan(lo, hi, color=col, alpha=0.12, lw=0, zorder=1)
+                ax.axhline(m, color=col, ls=ls, lw=1.3, zorder=2, label=b)
         for keys, col, mk, lab, off in [(hist, F13_COLOURS['history'], 'o', 'U-Net with past inputs', 0),
                                         (ctrl, F13_COLOURS['control'], 's', 'Control: random past inputs', dx)]:
             if not keys:
@@ -102,7 +118,12 @@ def F13_storm_history(D):
         ax.set_xlim(xt[0] - 0.08 * max(xt[-1], 12), xt[-1] + 0.08 * max(xt[-1], 12))
         ax.yaxis.grid(True, ls='--', color='0.85', lw=0.6, zorder=0); ax.set_axisbelow(True)
         ax.set_ylabel(f'FSS ({F13_SCALE} × {F13_SCALE} cells)')
-        ax.legend(loc='lower center', bbox_to_anchor=(0.5, 1.02), ncol=1, frameon=False, borderaxespad=0)
+        ax.set_ylim(0, 1)
+        h, l = ax.get_legend_handles_labels()
+        order = [l.index(x) for x in ['U-Net with past inputs', 'Control: random past inputs'] + [b for b, *_ in F13_BASELINES]
+                 if x in l]
+        ax.legend([h[i] for i in order], [l[i] for i in order], loc='lower center', bbox_to_anchor=(0.5, 1.02), ncol=2,
+                  frameon=False, borderaxespad=0, handlelength=2.2, columnspacing=1.2)
     te = c['te_years']
     save(fig, 'F13_storm_history',
          f"Does looking into the past help? FSS ({F13_SCALE} × {F13_SCALE} cells) of the U-Net trained with the inputs of "
@@ -110,8 +131,12 @@ def F13_storm_history(D):
          "sees only the current window), on the "
          f"{int(common.sum())} windows of the test year{'s' if len(te) > 1 else ''} {', '.join(map(str, te))} that "
          "every run covers. The model never sees lightning; the past is the weather inputs of earlier windows. "
-         "Square: a control run with the same number of inputs, filled with inputs of random other windows. Error "
-         f"bars: 95 % intervals from resampling {BLOCK_DAYS}-day blocks. Gain over the final model, compared window "
+         + ("Square: a control run with the same number of inputs, filled with inputs of random other windows. "
+            if F13_SHOW_CONTROL else "")
+         + ("Horizontal lines: " + ', '.join(f"{b} ({base_res[b][0]:.2f})" for b in base_res) + " on the same windows, "
+            "with their 95 % intervals shaded; persistence is the observed lightning of the previous window. "
+            if base_res else "")
+         + f"Error bars: 95 % intervals from resampling {BLOCK_DAYS}-day blocks. Gain over the final model, compared window "
          f"by window (paired, 95 % interval): {gains}. Runs with several random seeds are averaged window by window.")
 
 ITEM, make = 'F13', F13_storm_history
