@@ -21,7 +21,7 @@ To change how a figure looks, edit its file below. Colours, sizes, fonts and the
     F7   f07_skill_by_intensity.py          Figure 7: FSS by lightning intensity and for the most active windows
     F8   f08_reliability.py                 Figure 8: reliability of the lightning probability
     F9   f09_season_timeseries.py           Figure 9: domain totals and FSS through the test year
-    F10  f10_case_studies.py                Figure 10: case studies of the most active test windows
+    F10  f10_case_studies.py                Figure 10: case studies — high, typical and low FSS of the U-Net
     F11  f11_importance.py                  Figure 11: input importance (permutation)
     F12  f12_ildn.py                        Figure 12: comparison with the Israeli network (ILDN)
     F13  f13_storm_history.py               Figure 13: storm history (previous windows as inputs)

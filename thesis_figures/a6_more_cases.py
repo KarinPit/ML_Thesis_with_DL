@@ -14,11 +14,11 @@ import thesis_figures.common as C      # run-time settings: C.MONTHS, C.VAL_MODE
 def A6_more_cases(D):
     c = D.core()
     tot = c['obs'].sum((1, 2))
-    idx = np.argsort(tot)[::-1][N_CASES:N_CASES + N_MORE_CASES]
+    idx = np.argsort(tot)[::-1][:N_MORE_CASES]
     idx = idx[tot[idx] > 0]
     if not len(idx):
         raise Missing('further active windows')
-    _cases_figure(D, c, idx, 'A6_more_cases', "Further case studies: the next most active test windows, as in Fig. 10.")
+    _cases_figure(D, c, idx, 'A6_more_cases', "Further case studies: the most active test windows, in the layout of Fig. 10.")
 
 ITEM, make = 'A6', A6_more_cases
 

@@ -943,7 +943,7 @@ def _models_for_skill(c):
     return [k for k in ['U-Net', 'Per-cell model', 'CAPE × P', 'Climatology', 'Persistence'] if k in c['M']]
 
 
-def _cases_figure(D, c, idx, name, caption):
+def _cases_figure(D, c, idx, name, caption, row_labels=None):
     cols = [('WWLLN (observed)', c['obs'])] + [(n, c['M'][n]) for n in ['U-Net', 'CAPE × P'] if n in c['M']]
     lats, lons = c['lats'], c['lons']
     ext = [lons.min() - 0.125, lons.max() + 0.125, lats.min() - 0.125, lats.max() + 0.125]
@@ -958,7 +958,10 @@ def _cases_figure(D, c, idx, name, caption):
             im = draw_map(ax, c, np.where(arr[t] >= THR, arr[t], np.nan), CASE_CMAP, norm,
                           ticks=(r == len(idx) - 1, j == 0))
             lab = pd.Timestamp(c['times'][t]).strftime('%d %b %Y %H UTC') if j == 0 else f"FSS {fmt(fss[n][t])}"
-            ax.set_title(f"{n}: {lab}" if j else f"{lab}", fontsize=6.8, loc='left', pad=2)
+            ax.set_title(f"{n}: {lab}" if j else f"WWLLN: {lab}", fontsize=6.8, loc='left', pad=2)
+        if row_labels:                                   # e.g. 'High FSS', on the left of each row
+            axs[r, 0].text(-0.2, 0.5, row_labels[r], transform=axs[r, 0].transAxes, rotation=90,
+                           ha='center', va='center', fontweight='bold', fontsize=8)
     colorbar(fig, im, axs, f'strokes per cell per {D.agg} h', extend='max', shrink=0.7)
     save(fig, name, caption)
 
