@@ -1,107 +1,126 @@
 """
-Figure 13: storm history (previous windows as inputs)
+Figure 13: does looking into the past help, and how far back?
 
-Run just this item (on EC2, from the repo folder):
-    python -m thesis_figures.f13_storm_history [--pred FILE] [--val] …   (same options as python -m thesis_figures)
+The U-Net is trained again with the inputs of the previous windows stacked next to those of the current one
+(train_unet.py --lags N: the current window + the N − 1 windows before it, i.e. (N − 1) × 12 h of history). The
+model still never sees lightning: the "past" is the weather inputs (ERA5, IMERG, cloud tops) of earlier windows.
+A control run (--lag-control) has the same number of inputs, but the earlier slots hold inputs of RANDOM other
+windows: if the real history beats the control, the gain comes from the history and not from a bigger model.
+
+(a) FSS (3 × 3 cells) on the test year against the hours of history the model sees (0 h = the final model).
+(b) The gain in FSS over the final model, window by window (paired); an interval that crosses zero = no
+    significant gain. Several seeds of one setting are averaged window by window.
+
+Train the runs first (on EC2, from the repo folder, one after the other; the final model is not touched):
+    python train_unet.py --inputs ours+burq+ir --lags 2                  # 12 h of history
+    python train_unet.py --inputs ours+burq+ir --lags 3                  # 24 h
+    python train_unet.py --inputs ours+burq+ir --lags 4                  # 36 h
+    python train_unet.py --inputs ours+burq+ir --lags 3 --lag-control    # control: 24 h of random "history"
+Each writes unet_12h_poisson_inoursburqir_lags<N>[ctrl]_ALL_predictions.nc next to the main predictions file;
+this figure finds them by name (also extra seeds: …_lags3_seed14_…, and the final model's seeds of Figure 15).
+
+Run just this item:
+    python -m thesis_figures.f13_storm_history --pred unet_12h_poisson_inoursburqir_ALL_predictions.nc
 """
-import os, sys
+import os, sys, re, glob
 if __package__ in (None, ''):          # also works as: python thesis_figures/f13_storm_history.py
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from thesis_figures.common import *    # noqa: F401,F403  settings, data loading, helpers
 import thesis_figures.common as C      # run-time settings: C.MONTHS, C.VAL_MODE, C.OUT_DIR
+from matplotlib import font_manager
+
+# ── settings for this figure ────────────────────────────────────────────────────────────────
+F13_SCALE = 3                           # FSS neighbourhood (cells)
+F13_COLOURS = {'history': '#519F3E', 'control': '#8C8C8C'}   # the U-Net's green; control grey
+F13_FONTS = ['Times New Roman', 'Times', 'Liberation Serif', 'Nimbus Roman', 'STIXGeneral']
 
 
-def _lag_group(D, patterns, c):
-    files = []
-    for pat in patterns:
-        files += sorted(glob.glob(D.path(pat))) if pat != '{main}' else [D.pred_path]
-    files = [f for f in dict.fromkeys(files) if os.path.exists(f)]
-    out_ = []
-    for f in files:
-        x = xr.open_dataset(f)
-        out_.append(x.reindex(time=c['times'])['pred_count'].values)
-    return files, out_
+def _runs(D):
+    """{(n_windows, control): [prediction files]} — the final model (and its seeds) is (1, False)"""
+    m = re.match(r'(.+)_(OND|ALL|M\d+)_predictions\.nc$', os.path.basename(D.pred_path))
+    if not m:
+        raise Missing(f'a predictions file named like unet_…_ALL_predictions.nc (got {os.path.basename(D.pred_path)})')
+    base, season = m.groups()
+    folder = os.path.dirname(D.pred_path)
+    runs = {(1, False): [D.pred_path] + sorted(glob.glob(os.path.join(folder, f'{base}_seed*_{season}_predictions.nc')))}
+    for f in sorted(glob.glob(os.path.join(folder, f'{base}_lags*_{season}_predictions.nc'))):
+        mm = re.match(rf'{re.escape(base)}_lags(\d+)(ctrl)?(?:_seed\d+)?_{season}_predictions\.nc$', os.path.basename(f))
+        if mm:
+            runs.setdefault((int(mm.group(1)), bool(mm.group(2))), []).append(f)
+    return dict(sorted(runs.items()))
 
 
 def F13_storm_history(D):
     c = D.core()
-    groups = {}
-    for name, pats in LAG_RUNS.items():
-        files, preds = _lag_group(D, pats, c)
-        print(f"    {name}: {len(files)} file(s) " + ', '.join(os.path.basename(f) for f in files), flush=True)
-        if preds:
-            groups[name] = preds
-    if '3 windows' not in groups:
-        raise Missing("predictions of the 3-window model (LAG_RUNS['3 windows'])")
-    common = np.ones(len(c['times']), bool)
-    for preds in groups.values():
-        for pr in preds:
-            common &= np.isfinite(pr).all(axis=(1, 2))
-    fig = plt.figure(figsize=(W2, 2.7))
-    has_c = os.path.exists(D.path(LAG_CKPT)) and os.path.exists(D.path(LAG_CKPT) + '.json')
-    gs = fig.add_gridspec(1, 3 if has_c else 2, width_ratios=[1.3, 1, 1] if has_c else [1.3, 1], wspace=0.6)
-    ax, bx = fig.add_subplot(gs[0]), fig.add_subplot(gs[1])
-    stats = {}
-    for name, preds in groups.items():
-        mm, lo, hi = [], [], []
-        for s in SCALES:
-            per_seed = np.array([fss_series(c['obs'], np.nan_to_num(pr), w=s, valid=common) for pr in preds])
-            v = np.nanmean(per_seed, axis=0)
-            m, l, h = mean_ci(v, c['blocks'])
-            mm.append(m); lo.append(l); hi.append(h)
-        ax.plot(SCALES, mm, '-o', ms=2.5, lw=1.2, color=COL[name], label=f'{name} ({len(preds)} seed{"s" if len(preds) > 1 else ""})')
-        ax.fill_between(SCALES, lo, hi, color=COL[name], alpha=0.18, lw=0)
-        stats[name] = {'fss_by_scale': dict(zip(map(str, SCALES), np.round(mm, 4).tolist())), 'n_seeds': len(preds)}
-    ax.set_xticks(SCALES); ax.set_ylim(0, 1); ax.set_xlabel('neighbourhood size (cells)'); ax.set_ylabel('FSS (≥ 1 stroke)')
-    ax.legend(loc='lower right'); letter(ax, 'a')
-    one = np.nanmean([fss_series(c['obs'], np.nan_to_num(p), valid=common) for p in groups['1 window']], axis=0)
-    three = np.nanmean([fss_series(c['obs'], np.nan_to_num(p), valid=common) for p in groups['3 windows']], axis=0)
-    diff = three - one
-    pg = period_groups(c['months'])
-    labs = [g[0] for g in pg] + ['all']
-    for j, sel in enumerate([g[1] for g in pg] + [np.ones(len(diff), bool)]):
-        mu, l, h = mean_ci(diff[sel], c['blocks'][sel])
-        bx.errorbar(j, mu, yerr=[[mu - l], [h - mu]] if np.isfinite(l) else None, fmt='o', color=COL['3 windows'],
-                    ms=4, capsize=2, lw=1)
-        stats[f'gain_{labs[j]}'] = [float(mu), float(l), float(h)]
-    bx.axhline(0, color='0.3', lw=0.7)
-    bx.set_xticks(range(len(labs))); bx.set_xticklabels(labs)
-    bx.set_ylabel('FSS gain: 3 windows − 1 window'); letter(bx, 'b')
-    if has_c:
-        cx = fig.add_subplot(gs[2])
-        meta = json.load(open(D.path(LAG_CKPT) + '.json'))
-        n_l = int(meta.get('n_lags', 3))
-        mc = ModelCtx(D, ckpt_path=D.path(LAG_CKPT), n_lags=n_l)
-        iv, Xv = mc.inputs(c['idx_va']); it, Xt = mc.inputs(c['idx_te'])
-        ltg = c['ltg_all']; pv = mc.rate(Xv)
-        base = np.nanmean(fss_series(ltg[it], calibrate(pv, ltg[iv], mc.rate(Xt))))
-        nf = len(mc.feats)
-        rng = np.random.default_rng(11)
-        slot_names = [f'−{D.agg * (n_l - 1 - s)} h' if s < n_l - 1 else '0 h' for s in range(n_l)]
-        drops = []
-        for s in range(n_l):
-            d = []
-            for _ in range(N_PERM):
-                Xp = Xt.copy()
-                Xp[:, s * nf:(s + 1) * nf] = Xt[rng.permutation(len(Xt)), s * nf:(s + 1) * nf]
-                d.append(base - np.nanmean(fss_series(ltg[it], calibrate(pv, ltg[iv], mc.rate(Xp)))))
-            drops.append((np.mean(d), np.std(d)))
-        cx.bar(range(n_l), [d[0] for d in drops], yerr=[d[1] for d in drops], color=COL['3 windows'],
-               error_kw={'lw': 0.7, 'capsize': 1.5})
-        cx.set_xticks(range(n_l)); cx.set_xticklabels(slot_names); cx.set_xlabel('input window (0 h = the predicted one)')
-        cx.set_ylabel('drop in FSS when shuffled'); letter(cx, 'c')
-        stats['slot_importance'] = dict(zip(slot_names, [list(map(float, d)) for d in drops]))
-    NUMBERS['F13'] = stats
-    g = stats.get('gain_all', [np.nan] * 3)
+    runs = _runs(D)
+    if len(runs) < 2:
+        raise Missing('runs with storm history (train them first: python train_unet.py --inputs ours+burq+ir '
+                      '--lags 2, then --lags 3, --lags 4 and --lags 3 --lag-control)')
+    preds = {k: [xr.open_dataset(f)['pred_count'].reindex(time=c['times']).values for f in fs] for k, fs in runs.items()}
+    common = np.ones(len(c['times']), bool)                  # windows every run has (history needs earlier windows)
+    for ps in preds.values():
+        for p in ps:
+            common &= np.isfinite(p).all(axis=(1, 2))
+    obs, blocks = c['obs'], c['blocks']
+    s = {k: np.nanmean([fss_series(obs, np.nan_to_num(p), w=F13_SCALE, valid=common) for p in ps], axis=0)
+         for k, ps in preds.items()}
+    base = s[(1, False)]
+    hours = lambda n: (n - 1) * D.agg
+    res = {}
+    print(f"\n  F13: FSS ({F13_SCALE} × {F13_SCALE}) on {int(common.sum())} test windows that every run has")
+    for k, v in s.items():
+        n, ctrl = k
+        res[k] = {'fss': mean_ci(v, blocks), 'gain': paired_ci(v, base, blocks) if k != (1, False) else (0.0, 0.0, 0.0),
+                  'seeds': len(preds[k]), 'files': [os.path.basename(f) for f in runs[k]]}
+        f, g = res[k]['fss'], res[k]['gain']
+        print(f"    {hours(n):>3} h of {'random (control)' if ctrl else 'real'} history ({n} window{'s' if n > 1 else ''}, "
+              f"{len(preds[k])} seed{'s' if len(preds[k]) > 1 else ''}):  FSS {f[0]:.3f} [{f[1]:.3f}, {f[2]:.3f}]"
+              + (f"   gain {g[0]:+.3f} [{g[1]:+.3f}, {g[2]:+.3f}]" if k != (1, False) else "   (final model)"), flush=True)
+    NUMBERS['F13'] = {f"{hours(n)} h {'control' if ct else 'history'}": {a: ([float(x) for x in b] if isinstance(b, tuple)
+                      else b) for a, b in v.items()} for (n, ct), v in res.items()}
+    serif = next((f for f in F13_FONTS if f in {x.name for x in font_manager.fontManager.ttflist}), 'STIXGeneral')
+    rc = {'font.family': serif, 'mathtext.fontset': 'stix', 'font.size': 9, 'axes.labelsize': 9,
+          'xtick.labelsize': 8.5, 'ytick.labelsize': 8.5, 'legend.fontsize': 8, 'axes.titlesize': 9.5}
+    hist = sorted(k for k in res if not k[1])
+    ctrl = sorted(k for k in res if k[1])
+    xt = sorted({hours(n) for n, _ in res})
+    dx = 0.012 * max(xt[-1], 12)                              # small offset so control and history do not overlap
+    with plt.rc_context(rc):
+        fig, (ax, bx) = plt.subplots(1, 2, figsize=(W2, 2.9), gridspec_kw={'wspace': 0.32})
+        for keys, col, mk, lab, off in [(hist, F13_COLOURS['history'], 'o', 'U-Net with past inputs', 0),
+                                        (ctrl, F13_COLOURS['control'], 's', 'Control: random past inputs', dx)]:
+            if not keys:
+                continue
+            x = np.array([hours(n) for n, _ in keys]) + off
+            f = np.array([res[k]['fss'] for k in keys])
+            ax.errorbar(x, f[:, 0], yerr=[f[:, 0] - f[:, 1], f[:, 2] - f[:, 0]], fmt=mk + ('-' if keys is hist else ''),
+                        color=col, ms=5, lw=1.3, ecolor='black', elinewidth=0.9, capsize=3, label=lab, zorder=3)
+            gk = [k for k in keys if k != (1, False)]
+            if gk:
+                xg = np.array([hours(n) for n, _ in gk]) + off
+                g = np.array([res[k]['gain'] for k in gk])
+                bx.errorbar(xg, g[:, 0], yerr=[g[:, 0] - g[:, 1], g[:, 2] - g[:, 0]], fmt=mk, color=col, ms=5,
+                            ecolor='black', elinewidth=0.9, capsize=3, zorder=3)
+        bx.axhline(0, color='0.3', lw=0.9)
+        for a in (ax, bx):
+            a.set_xticks(xt); a.set_xlabel('Hours of past inputs the model sees')
+            a.set_xlim(xt[0] - 0.08 * max(xt[-1], 12), xt[-1] + 0.08 * max(xt[-1], 12))
+            a.yaxis.grid(True, ls='--', color='0.85', lw=0.6, zorder=0); a.set_axisbelow(True)
+        ax.set_ylabel(f'FSS ({F13_SCALE} × {F13_SCALE} cells)')
+        bx.set_ylabel('FSS gain over the final model')
+        ax.set_title('(a) FSS', pad=4); bx.set_title('(b) Gain from the past inputs', pad=4)
+        ax.legend(loc='best', framealpha=0.9)
+    te = c['te_years']
     save(fig, 'F13_storm_history',
-         f"Does storm history help? (a) FSS against neighbourhood size for the model that sees only the current "
-         f"window and for the model that also sees the two previous {D.agg}-h windows (mean over random seeds; "
-         f"shading: 95 % block-bootstrap interval). (b) FSS gain (3 × 3 cells) of the three-window model by "
-         f"{'season' if len(set(c['months'])) > 4 else 'month'}; "
-         f"all windows: {fmt_ci(*g, nd=3)}. An interval that crosses zero means no significant gain."
-         + (" Control: the three-window model with the two earlier slots filled with inputs from random other "
-            "days (same number of inputs, no storm history)." if 'Control' in groups else '')
-         + (" (c) Drop in FSS when the inputs of one time slot are shuffled." if has_c else ''))
+         f"Does looking into the past help? The U-Net trained with the inputs of the previous {D.agg}-h windows stacked "
+         f"next to those of the current window (0 h: the final model, which sees only the current window). The model "
+         "never sees lightning; the past is the weather inputs of earlier windows. Squares: control runs with the same "
+         "number of inputs, filled with inputs of random other windows. (a) FSS "
+         f"({F13_SCALE} × {F13_SCALE} cells) on the {int(common.sum())} windows of the test year"
+         f"{'s' if len(te) > 1 else ''} {', '.join(map(str, te))} that every run covers; (b) its gain over the final "
+         f"model, window by window. Error bars: 95 % intervals from resampling {BLOCK_DAYS}-day blocks; an interval "
+         "that crosses zero in (b) means no significant gain. Runs with several random seeds are averaged window by "
+         "window.")
 
 ITEM, make = 'F13', F13_storm_history
 
