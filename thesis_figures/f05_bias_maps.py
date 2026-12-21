@@ -1,5 +1,9 @@
 """
-Figure 5: observed density and bias maps (U-Net, CAPE × P)
+Figure 5: where the models give too much or too little lightning (in the manner of Jones et al., 2026, Fig. 3)
+
+2 × 2 maps: (a) observed mean stroke density on the test year (rainbow, log scale); (b)–(d) model minus observed
+(red = too much, blue = too little, linear scale, the same in every panel). Grey dots mark cells where the
+difference is NOT significant: its 95 % interval, from resampling 7-day blocks of test windows, contains zero.
 
 Run just this item (on EC2, from the repo folder):
     python -m thesis_figures.f05_bias_maps [--pred FILE] [--val] …   (same options as python -m thesis_figures)
@@ -9,59 +13,100 @@ if __package__ in (None, ''):          # also works as: python thesis_figures/f0
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from thesis_figures.common import *    # noqa: F401,F403  settings, data loading, helpers
 import thesis_figures.common as C      # run-time settings: C.MONTHS, C.VAL_MODE, C.OUT_DIR
+from matplotlib import font_manager
+
+# ── settings for this figure ────────────────────────────────────────────────────────────────
+# (panel title, 'M' = as scored (calibrated) or 'RAW' = model output before calibration, model)
+F5_MODELS = [('CAPE × P', 'M', 'CAPE × P'), ('U-Net, uncalibrated', 'RAW', 'U-Net'), ('U-Net', 'M', 'U-Net')]
+F5_OBS_CMAP = 'rainbow'                 # as Jones et al. (and our Figure 1)
+F5_DIFF_CMAP = 'bwr'                    # red = too much, blue = too little
+F5_DIFF_LIMIT = None                    # ± colour-scale limit (strokes km⁻² yr⁻¹); None = a round number from the data
+F5_FONTS = ['Times New Roman', 'Times', 'Liberation Serif', 'Nimbus Roman', 'STIXGeneral']   # as Figure 7
+F5_NOT_SIG = '0.45'                     # colour of the dots on cells without a significant difference
 
 
-def _block_ttest(diff, blocks):
-    """p-value per cell of a zero-mean test on block means of `diff` (time, lat, lon)."""
+def _nice(x):
+    """a round number ≥ x: 1, 2, 2.5, 5 × 10^k"""
+    if not np.isfinite(x) or x <= 0:
+        return 1.0
+    e = 10 ** np.floor(np.log10(x))
+    return next(m * e for m in (1, 2, 2.5, 5, 10) if m * e >= x)
+
+
+def _boot_ci_map(d, blocks, n=N_BOOT, seed=0):
+    """95 % interval of the mean over windows, for every cell, by resampling whole blocks: (low, high) maps"""
     ub, inv = np.unique(blocks, return_inverse=True)
-    sums = np.zeros((len(ub),) + diff.shape[1:]); cnt = np.bincount(inv).astype(float)
-    np.add.at(sums, inv, diff)
-    bm = sums / cnt[:, None, None]
-    return ttest_1samp(bm, 0.0, axis=0).pvalue
+    sums = np.zeros((len(ub), d[0].size)); np.add.at(sums, inv, d.reshape(len(d), -1))
+    cnt = np.bincount(inv).astype(float)
+    idx = np.random.default_rng(seed).integers(0, len(ub), (n, len(ub)))
+    w = np.zeros((n, len(ub))); np.add.at(w, (np.arange(n)[:, None], idx), 1)   # how often each block is drawn
+    boot = (w @ sums) / (w @ cnt)[:, None]
+    lo, hi = np.percentile(boot, [2.5, 97.5], axis=0)
+    return lo.reshape(d.shape[1:]), hi.reshape(d.shape[1:])
 
 
 def F5_bias_maps(D):
     c = D.core()
-    obs_d = c['to_density'](c['obs'].mean(0))
-    models = [('U-Net', c['RAW']['U-Net'])] + ([('CAPE × P', c['RAW']['CAPE × P'])] if 'CAPE × P' in c['RAW'] else [])
     lats, lons = c['lats'], c['lons']
-    ext = [lons.min() - 0.125, lons.max() + 0.125, lats.min() - 0.125, lats.max() + 0.125]
-    fig, axs = map_axes(1 + len(models), 1, W2 * 0.78, extra_h=0.2, hspace=0.12, extent=ext)
-    pos = obs_d[obs_d > 0]
-    im0 = draw_map(axs[0, 0], c, np.where(obs_d > 0, obs_d, np.nan), LTG_CMAP,
-                   mcolors.LogNorm(vmin=max(np.percentile(pos, 2), 1e-3), vmax=np.percentile(pos, 99.5)),
-                   ticks=(False, True))
-    colorbar(fig, im0, axs[0, 0], 'observed\nstrokes km$^{-2}$ yr$^{-1}$', extend='both')
-    letter(axs[0, 0], 'a')
-    diffs = {n: c['to_density'](m.mean(0)) - obs_d for n, m in models}
-    vmax = np.nanpercentile(np.abs(np.concatenate([d.ravel() for d in diffs.values()])), 98)
-    lev = mticker.MaxNLocator(nbins=10, symmetric=True).tick_values(-vmax, vmax)
-    norm = mcolors.BoundaryNorm(lev, plt.cm.RdBu_r.N, extend='both')
+    dens = c['to_density']                                       # strokes per window → strokes km⁻² yr⁻¹
+    obs_d = dens(c['obs'].mean(0))
+    panels = [(t, (c['M'] if src == 'M' else c['RAW'])[m]) for t, src, m in F5_MODELS
+              if m in (c['M'] if src == 'M' else c['RAW'])]
+    diffs = {t: dens(p.mean(0)) - obs_d for t, p in panels}
+    lim = F5_DIFF_LIMIT or _nice(np.nanpercentile(np.abs(np.concatenate([v.ravel() for v in diffs.values()])), 98))
+    serif = next((f for f in F5_FONTS if f in {x.name for x in font_manager.fontManager.ttflist}), 'STIXGeneral')
+    rc = {'font.family': serif, 'mathtext.fontset': 'stix', 'font.size': 8.5, 'axes.titlesize': 9.5,
+          'xtick.labelsize': 7.5, 'ytick.labelsize': 7.5}
     stats = {}
-    for k, (name, m) in enumerate(models, start=1):
-        d = diffs[name]
-        pmap = _block_ttest(m - c['obs'], c['blocks'])
-        ax = axs[k, 0]
-        im = draw_map(ax, c, d, plt.cm.RdBu_r, norm, ticks=(k == len(models), True))
-        ns = (pmap >= 0.05) | ~np.isfinite(pmap)
-        yy, xx = np.where(~ns)                                      # dots = significant
-        sk = {'transform': PROJ} if PROJ is not None else {}
-        ax.scatter(lons[xx], lats[yy], s=1.2, c='k', marker='.', lw=0, **sk)
-        ax.text(0.01, 0.03, f'{name} − observed', transform=ax.transAxes, fontsize=7,
-                bbox=dict(fc='white', ec='none', alpha=0.8, pad=1))
-        letter(ax, 'abc'[k])
-        stats[name] = {'mean_bias': float(np.mean(d)), 'frac_significant': float(1 - ns.mean())}
-        last = im
-    colorbar(fig, last, axs[1:, 0], 'difference, strokes km$^{-2}$ yr$^{-1}$', extend='both')
-    NUMBERS['F5'] = stats
+    with plt.rc_context(rc):
+        n = 1 + len(panels)
+        nrow = int(np.ceil(n / 2))
+        mw, mh = 2.65, 2.65 / ((lons.max() - lons.min() + 0.25) / (lats.max() - lats.min() + 0.25))
+        W, H = W2, 0.28 + nrow * mh + (nrow - 1) * 0.46 + 0.30
+        fig = plt.figure(figsize=(W, H))
+        rect = lambda r, k: [(0.45 + k * 3.42) / W, (H - 0.28 - (r + 1) * mh - r * 0.46) / H, mw / W, mh / H]
+        crect = lambda r, k: [(0.45 + k * 3.42 + mw + 0.07) / W, (H - 0.28 - (r + 1) * mh - r * 0.46) / H, 0.09 / W, mh / H]
+        kw = {'projection': PROJ} if PROJ is not None else {}
+        for i in range(n):
+            r, k = divmod(i, 2)
+            ax = fig.add_axes(rect(r, k), **kw)
+            ticks = (r == nrow - 1 or i + 2 >= n, k == 0)
+            if i == 0:
+                pos = obs_d[obs_d > 0]
+                norm = mcolors.LogNorm(vmin=np.percentile(pos, 1), vmax=np.percentile(pos, 99.5))
+                cmap = plt.get_cmap(F5_OBS_CMAP).copy(); cmap.set_bad('white')
+                im = draw_map(ax, c, np.where(obs_d > 0, obs_d, np.nan), cmap, norm, ticks=ticks)
+                ax.set_title('(a) Observed lightning', pad=3)
+                ext = 'both'
+            else:
+                title, pred = panels[i - 1]
+                d = diffs[title]
+                lo, hi = _boot_ci_map(dens(pred - c['obs']), c['blocks'])
+                ns = (lo <= 0) & (hi >= 0)
+                im = draw_map(ax, c, d, plt.get_cmap(F5_DIFF_CMAP), mcolors.Normalize(-lim, lim), ticks=ticks)
+                yy, xx = np.where(ns)
+                sk = {'transform': PROJ} if PROJ is not None else {}
+                ax.scatter(lons[xx], lats[yy], s=0.35, c=F5_NOT_SIG, marker='.', lw=0, zorder=4, **sk)
+                ax.set_title(f"({'abcdefgh'[i]}) {title} − observed", pad=3)
+                ext = 'both'
+                stats[title] = {'mean_bias': float(np.mean(d)), 'mean_ratio': float(np.mean(pred) / max(np.mean(c['obs']), 1e-12)),
+                                'frac_significant': float(1 - ns.mean())}
+            cax = fig.add_axes(crect(r, k))
+            cb = fig.colorbar(im, cax=cax, extend=ext)
+            cb.set_label('strokes km$^{-2}$ yr$^{-1}$', fontsize=7.5); cb.ax.tick_params(labelsize=7)
+            cb.outline.set_linewidth(0.5)
+    NUMBERS['F5'] = {**stats, 'colour_limit': float(lim)}
+    te = c['te_years']
     save(fig, 'F05_bias_maps',
-         f"(a) Observed mean WWLLN stroke density on the test years (strokes km⁻² yr⁻¹"
-         f"{'' if whole_year() else ', ' + months_label(C.MONTHS) + ' rate'}). "
-         "(b) U-Net (expected strokes = Poisson rate, before calibration) minus observed and (c) CAPE × P (constant "
-         "fitted on the training years) minus observed. "
-         f"Dots mark cells where the difference is significant (p < 0.05, t-test on {BLOCK_DAYS}-day block "
-         "means). " + ' '.join(f"{n}: mean bias {fmt(s['mean_bias'], 3)}, significant in {100 * s['frac_significant']:.0f} % of cells."
-                               for n, s in stats.items()))
+         f"(a) Observed mean WWLLN stroke density in the test year{'s' if len(te) > 1 else ''} "
+         f"{', '.join(map(str, te))} (strokes km⁻² yr⁻¹, log scale). "
+         + ' '.join(f"({'abcdefgh'[i + 1]}) {t} minus observed." for i, (t, _) in enumerate(panels))
+         + f" Red: the model gives more lightning than observed; blue: less (linear scale, ±{lim:g} strokes km⁻² "
+         "yr⁻¹). Grey dots mark cells where the difference is not significant: its 95 % interval, from resampling "
+         f"{BLOCK_DAYS}-day blocks of test windows, contains zero. 'Uncalibrated' is the expected number of strokes "
+         "(Poisson rate) before quantile mapping; the other panels show the calibrated predictions that are scored. "
+         + ' '.join(f"{t}: mean ratio {s['mean_ratio']:.2f}, significant in {100 * s['frac_significant']:.0f} % of "
+                    "cells." for t, s in stats.items()))
 
 ITEM, make = 'F5', F5_bias_maps
 
