@@ -14,6 +14,7 @@ if __package__ in (None, ''):          # also works as: python thesis_figures/f0
 from thesis_figures.common import *    # noqa: F401,F403  settings, data loading, helpers
 import thesis_figures.common as C      # run-time settings: C.MONTHS, C.VAL_MODE, C.OUT_DIR
 from matplotlib import font_manager
+from thesis_figures.f01_lightning_climatology import wwlln_climatology, decade_limits
 
 # ── settings for this figure ────────────────────────────────────────────────────────────────
 # (panel title, 'M' = as scored (calibrated) or 'RAW' = model output before calibration, model)
@@ -21,7 +22,7 @@ F5_MODELS = [('CAPE × P', 'M', 'CAPE × P'), ('U-Net, uncalibrated', 'RAW', 'U-
 F5_OBS_CMAP = 'rainbow'                 # as Jones et al. (and our Figure 1)
 F5_DIFF_CMAP = 'bwr'                    # red = too much, blue = too little
 F5_DIFF_LIMIT = 1.0                     # ± colour-scale limit (strokes km⁻² yr⁻¹); None = a round number from the data
-F5_OBS_LIMITS = (1e-5, 1e1)             # observed panel, log scale (strokes km⁻² yr⁻¹); None = from the data
+F5_OBS_LIMITS = 'F1'                    # observed panel, log scale: 'F1' = the same as Figure 1, or e.g. (1e-5, 1e1)
 F5_FONTS = ['Times New Roman', 'Times', 'Liberation Serif', 'Nimbus Roman', 'STIXGeneral']   # as Figure 7
 F5_NOT_SIG = '0.45'                     # colour of the dots on cells without a significant difference
 
@@ -73,10 +74,11 @@ def F5_bias_maps(D):
             ax = fig.add_axes(rect(r, k), **kw)
             ticks = (r == nrow - 1 or i + 2 >= n, k == 0)
             if i == 0:
-                pos = obs_d[obs_d > 0]
-                norm = mcolors.LogNorm(*(F5_OBS_LIMITS or (np.percentile(pos, 1), np.percentile(pos, 99.5))))
-                cmap = plt.get_cmap(F5_OBS_CMAP).copy(); cmap.set_bad('white')
-                im = draw_map(ax, c, np.where(obs_d > 0, obs_d, np.nan), cmap, norm, ticks=ticks)
+                lims = decade_limits(wwlln_climatology(c)[0]) if F5_OBS_LIMITS == 'F1' else F5_OBS_LIMITS
+                norm = mcolors.LogNorm(*lims)
+                cmap = plt.get_cmap(F5_OBS_CMAP)
+                # as in Figure 1: values below the colour bar (and cells without strokes) get its lowest colour
+                im = draw_map(ax, c, np.clip(obs_d, norm.vmin, norm.vmax), cmap, norm, ticks=ticks)
                 ax.set_title('(a) Observed lightning', pad=3)
                 ext = 'both'
             else:
