@@ -24,7 +24,11 @@ F7_MODELS = [('CAPE × P', '#3B76B0'), ('U-Net', '#519F3E')]   # (model, colour)
 F7_EXTRA = {}
 F7_EXTRA_COLOURS = ['#EE8636', '#8C613C', '#DC7EC0']
 F7_SMOOTH_DAYS = 15                       # running mean of panel (a), in days
-F7_BINS = [(1, 2), (2, 5), (5, 10), (10, 20), (20, 50), (50, 100), (100, np.inf)]   # strokes per cell per window
+# intensity bins, one order of magnitude each as in Jones et al.:
+#   'density': stroke density in strokes km⁻² yr⁻¹ (their units; 1 stroke per cell per 12 h ≈ 1.1–1.3)
+#   'count':   strokes per cell per window
+F7_UNITS = 'density'
+F7_BINS = [(1, 10), (10, 100), (100, 1000), (1000, np.inf)]   # in F7_UNITS; bins without events are left empty
 F7_FONTS = ['Times New Roman', 'Times', 'Liberation Serif', 'Nimbus Roman', 'STIXGeneral']   # first one found
 F7_SIZE = (W2, 6.0)
 
@@ -60,7 +64,10 @@ def F7_intensity(D):
     preds.update(extra)
     t = pd.DatetimeIndex(c['times'])
     agg = D.agg
-    labels = [f"{lo:g}–{hi:g}" if np.isfinite(hi) else f"≥ {lo:g}" for lo, hi in F7_BINS]
+    num = lambda v: f"{v:,.0f}" if float(v).is_integer() else f"{v:g}"      # plain numbers: 1, 10, 100, 1,000
+    labels = [f"{num(lo)}–{num(hi)}" if np.isfinite(hi) else f"≥ {num(lo)}" for lo, hi in F7_BINS]
+    conv = c['to_density'] if F7_UNITS == 'density' else (lambda m: m)   # strokes per window → km⁻² yr⁻¹
+    obs_b = conv(c['obs'])
     res = {}
     serif = _serif()
     rc = {'font.family': serif, 'mathtext.fontset': 'stix', 'font.size': 9, 'axes.titlesize': 10,
@@ -87,9 +94,9 @@ def F7_intensity(D):
         width = 0.8 / len(order)
         for k, n in enumerate(order):
             for j, (lo, hi) in enumerate(F7_BINS):
-                s = fss_series(c['obs'], preds[n], thr=lo, hi=hi if np.isfinite(hi) else None, valid=D.valid(n, c))
+                s = fss_series(obs_b, conv(preds[n]), thr=lo, hi=hi if np.isfinite(hi) else None, valid=D.valid(n, c))
                 mu, l, h = mean_ci(s, c['blocks'])
-                res[(n, labels[j])] = (mu, l, h)
+                res[(n, f'bin {lo:g}–{hi:g}')] = (mu, l, h)          # plain text in thesis_numbers.json
                 if not np.isfinite(mu):
                     continue
                 bx.bar(j + (k - (len(order) - 1) / 2) * width, mu, width, color=colours[n], zorder=2,
@@ -97,11 +104,12 @@ def F7_intensity(D):
                        yerr=[[mu - l], [h - mu]] if np.isfinite(l) else None,
                        error_kw={'lw': 1.4, 'capsize': 4, 'capthick': 1.4, 'ecolor': 'black', 'zorder': 3})
         bx.set_xticks(range(len(F7_BINS))); bx.set_xticklabels(labels)
-        plt.setp(bx.get_xticklabels(), rotation=40, ha='right', rotation_mode='anchor')
+        # (short labels: no need to tilt them)
         bx.set_ylim(0, 1); bx.set_xlim(-0.6, len(F7_BINS) - 0.4)
         bx.yaxis.grid(True, ls='--', color='0.75', lw=0.8, zorder=0); bx.set_axisbelow(True)
         bx.set_ylabel('Modified Fractions Skill Score (MFSS)')
-        bx.set_xlabel(f'Lightning intensity bin (strokes per cell per {agg} h)')
+        bx.set_xlabel('Lightning stroke density bin (strokes km$^{-2}$ yr$^{-1}$)' if F7_UNITS == 'density'
+                      else f'Lightning intensity bin (strokes per cell per {agg} h)')
         bx.set_title('(b) MFSS per lightning intensity bin')
         bx.legend(loc='upper right', framealpha=0.9)
     # strokes per cell per window → strokes km⁻² yr⁻¹ at the middle of the domain (for the caption)
@@ -114,7 +122,8 @@ def F7_intensity(D):
          f"(a) Fractions skill score (FSS; 3 × 3 cells, event ≥ {THR:g} stroke) of every {agg}-h window of the test "
          f"year{'s' if len(te) > 1 else ''} {', '.join(map(str, te))}, as a {F7_SMOOTH_DAYS}-day running mean. "
          f"(b) Modified FSS (MFSS) per lightning-intensity bin: an event is a cell whose stroke count falls inside "
-         f"the bin, in both the observations and the model (as in Jones et al., 2026); bars are the mean over the "
+         f"the bin, in both the observations and the model (as in Jones et al., 2026); bins are one order of "
+         f"magnitude wide{', in stroke density' if F7_UNITS == 'density' else ''}; bars are the mean over the "
          f"windows and error bars 95 % intervals from resampling {BLOCK_DAYS}-day blocks. One stroke per cell per "
          f"{agg} h is about {dens:.1f} strokes km$^{{-2}}$ yr$^{{-1}}$ at {lat_mid:.0f}°N. CAPE × P is the R14 "
          "parameterization of Romps et al. (2014), calibrated like the U-Net.")
