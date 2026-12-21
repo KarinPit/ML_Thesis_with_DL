@@ -984,12 +984,15 @@ def _cases_figure(D, c, idx, name, caption, row_labels=None, cmap=None, density=
         p0, p1 = axs[-1, 0].get_position(), axs[-1, -1].get_position()
         H = fig.get_size_inches()[1]
         hx = fig.add_axes([p0.x0, p0.y0 - 1.55 / H, p1.x1 - p0.x0, 1.0 / H])
-        hx.hist(hist['values'], bins=np.arange(0, 1.0001, 0.05), color='0.78', edgecolor='white', lw=0.6)
+        hx.hist(hist['values'], bins=hist.get('bins', np.arange(0, 1.0001, 0.05)), color='0.78', edgecolor='white',
+                lw=0.6)
+        if hist.get('zero'):                             # e.g. a difference of two scores: 0 = equal
+            hx.axvline(0, color='0.3', lw=1.1)
         for k, (v, lab) in enumerate(hist['marks']):
             hx.axvline(v, color='black', ls='--', lw=0.9)
             hx.text(v, 1.03 + 0.13 * (k % 2), lab, transform=hx.get_xaxis_transform(), ha='center', va='bottom',
                     fontsize=6.8)
-        hx.set_xlim(0, 1)
+        hx.set_xlim(*hist.get('xlim', (0, 1)))
         hx.set_xlabel(hist['xlabel'], fontsize=7.5); hx.set_ylabel('Number of windows', fontsize=7.5)
         hx.tick_params(labelsize=7)
         for sp in ('top', 'right'):
