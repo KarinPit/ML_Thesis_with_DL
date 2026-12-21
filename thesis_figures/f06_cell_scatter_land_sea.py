@@ -4,7 +4,7 @@ Figure 6: modelled against observed mean lightning in every grid cell, whole dom
 
 3 × 3 panels: one column per model, rows = all cells, land, sea. Each cell's mean stroke density over the test
 year is one point (log–log); colours count the cells (filled contours of a 2-D histogram, rainbow as Jones et al.).
-Dashed: the 1:1 line; legend: R² of the log values about the 1:1 line.
+Dashed: the 1:1 line; legend: R² of the 1:1 line, computed as Jones et al. (F6_R2 = 'jones'; see _r2_jones).
 
 Run just this item (on EC2, from the repo folder):
     python -m thesis_figures.f06_cell_scatter_land_sea [--pred FILE] [--val] …   (same options as python -m thesis_figures)
@@ -24,7 +24,17 @@ F6_LAND = LAND_LSM                      # land: land–sea mask ≥ this, sea: b
 F6_BINS = 35                            # bins per axis of the 2-D histogram (log scale)
 F6_CMAP = 'rainbow'
 F6_FONTS = ['Times New Roman', 'Times', 'Liberation Serif', 'Nimbus Roman', 'STIXGeneral']   # as Figures 5 and 7
-F6_PANEL = 1.19                         # side of one panel (in); the figure is then 7.2 in wide (AGU full width)
+F6_PANEL = 1.16                         # side of one panel (in); the figure is then ≤ 7.2 in wide (AGU full width)
+
+
+F6_UNITS = r'(strokes km$^{-2}$ yr$^{-1}$)'          # axis units, as in Figure 1
+F6_R2 = 'jones'                         # legend R²: 'jones' = as Jones et al. (their code), 'log' = log values about 1:1
+
+
+def _r2_jones(x, y):
+    """R² of the 1:1 line exactly as in Jones et al.'s code: sklearn r2_score(modelled, observed) on the plain
+    (not log) cell means, all cells of the row: 1 − Σ(y − x)² / Σ(y − mean y), y = modelled, x = observed."""
+    return 1 - np.sum((y - x) ** 2) / np.sum((y - y.mean()) ** 2)
 
 
 def _r2_1to1(lx, ly):
@@ -55,7 +65,9 @@ def F6_cell_scatter(D):
             H, _, _ = np.histogram2d(lx, ly, bins=[edges, edges])
             hists[(i, j)] = H.T
             key = f"{mname} | {rname}"
-            stats[key] = {'R2_1to1_log': float(_r2_1to1(lx, ly)) if ok.sum() > 2 else np.nan,
+            fin = np.isfinite(x) & np.isfinite(y)
+            stats[key] = {'R2_jones': float(_r2_jones(x[fin], y[fin])) if fin.sum() > 2 else np.nan,
+                          'R2_1to1_log': float(_r2_1to1(lx, ly)) if ok.sum() > 2 else np.nan,
                           'r_log': float(pearsonr(lx, ly)[0]) if ok.sum() > 2 else np.nan,
                           'n_cells': int(rm.sum()), 'n_left_out_zero': int((~ok).sum())}
     hmax = max(h.max() for h in hists.values())
@@ -66,7 +78,7 @@ def F6_cell_scatter(D):
           'axes.spines.right': True, 'legend.frameon': True}
     P, ncol, nrow = F6_PANEL, len(models), len(rows)
     groups = [g for g in dict.fromkeys(m[3] for m in models)]
-    left, gap, ggap, top, rgap, bottom = 0.85, 0.24, 0.32, 0.62, 0.40, 0.45
+    left, gap, ggap, top, rgap, bottom = 1.0, 0.24, 0.32, 0.62, 0.40, 0.62
     xs, x = [], left
     for j, m in enumerate(models):
         if j:
@@ -84,7 +96,7 @@ def F6_cell_scatter(D):
                 cs = ax.contourf(mids, mids, Hm, levels=levels, cmap=F6_CMAP, norm=mcolors.LogNorm(levels[0], levels[-1]),
                                  extend='max')
                 st = stats[f"{mname} | {rname}"]
-                ax.plot([lo, hi], [lo, hi], 'k--', lw=0.8, label=f"1:1 (R² = {st['R2_1to1_log']:.2f})")
+                ax.plot([lo, hi], [lo, hi], 'k--', lw=0.8, label=f"1:1 (R² = {st['R2_jones' if F6_R2 == 'jones' else 'R2_1to1_log']:.2f})")
                 ax.set_xscale('log'); ax.set_yscale('log'); ax.set_xlim(lo, hi); ax.set_ylim(lo, hi)
                 ax.set_aspect('equal')
                 ax.xaxis.set_major_locator(mticker.LogLocator(base=10, numticks=10))
@@ -94,10 +106,10 @@ def F6_cell_scatter(D):
                 if i == 0:
                     ax.set_title(title, pad=3)
                 if i == nrow - 1:
-                    ax.set_xlabel('Observed lightning')
+                    ax.set_xlabel(f'Observed lightning\n{F6_UNITS}')
                 if j == 0:
-                    ax.set_ylabel('Modelled lightning')
-                    fig.text((xs[0] - 0.72) / W, (y0 + P / 2) / H, rname, rotation=90, ha='center', va='center',
+                    ax.set_ylabel(f'Modelled lightning\n{F6_UNITS}')
+                    fig.text((xs[0] - 0.86) / W, (y0 + P / 2) / H, rname, rotation=90, ha='center', va='center',
                              fontweight='bold', fontsize=9.5)
                 else:                                    # the same axes in every panel: labels on the left only
                     ax.tick_params(labelleft=False)
@@ -121,8 +133,9 @@ def F6_cell_scatter(D):
          f"land (middle, land–sea mask ≥ {F6_LAND:g}) and sea (bottom). Left pair: CAPE × P and the U-Net before "
          "calibration (expected numbers of strokes; CAPE × P with its constant fitted on the training years); right "
          "pair: both after quantile mapping, as scored. Colours: number of cells (filled contours of a 2-D histogram). "
-         "Dashed: the 1:1 line; R² = 1 − Σ(log y − log x)² / Σ(log x − mean log x)², the agreement of the log values "
-         "with the 1:1 line.")
+         "Dashed: the 1:1 line; " + ("R² = 1 − Σ(y − x)² / Σ(y − ȳ)² over the cell means (x observed, y modelled), as in "
+         "Jones et al. (2026)." if F6_R2 == 'jones' else "R² = 1 − Σ(log y − log x)² / Σ(log x − mean log x)², the "
+         "agreement of the log values with the 1:1 line."))
 
 ITEM, make = 'F6', F6_cell_scatter
 
