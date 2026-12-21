@@ -23,7 +23,7 @@ F7_MODELS = [('CAPE × P', '#3B76B0'), ('U-Net', '#519F3E')]   # (model, colour)
 #   F7_EXTRA = {'U-Net, 8 inputs': 'unet_12h_poisson_ALL_predictions.nc'}   (file in the data folder)
 F7_EXTRA = {}
 F7_EXTRA_COLOURS = ['#8C613C', '#DC7EC0', '#B07AA1']
-# baselines, in panel (b) only, before the models (in (a) they would crowd the two lines); [] = none:
+# baselines, in both panels, before the models; [] = none:
 #   climatology = the training-year mean of the same calendar month in every cell (calibrated like the U-Net)
 #   persistence = the observed lightning of the previous window
 F7_BASELINES = [('Climatology', '#8C8C8C'), ('Persistence', '#EE8636')]
@@ -69,7 +69,7 @@ def F7_intensity(D):
     base = [n for n, _ in F7_BASELINES if n in c['M']]
     colours.update(dict(F7_BASELINES))
     preds.update({n: c['M'][n] for n in base})
-    order_b = base + order                                  # panel (b): baselines first, then the models
+    order_b = base + order                                  # baselines first, then the models
     t = pd.DatetimeIndex(c['times'])
     agg = D.agg
     num = lambda v: f"{v:,.0f}" if float(v).is_integer() else f"{v:g}"      # plain numbers: 1, 10, 100, 1,000
@@ -85,10 +85,10 @@ def F7_intensity(D):
         fig, (ax, bx) = plt.subplots(2, 1, figsize=F7_SIZE, gridspec_kw={'height_ratios': [1, 1.1], 'hspace': 0.75})
         # (a) FSS through the test year, running mean
         win = max(int(round(F7_SMOOTH_DAYS * 24 / agg)), 1)
-        for n in order:
+        for n in order_b:
             s = pd.Series(fss_series(c['obs'], preds[n], valid=D.valid(n, c)), index=t)
             sm = s.rolling(win, min_periods=max(win // 2, 1), center=True).mean()
-            ax.plot(t, sm, color=colours[n], lw=1.6, label=n)
+            ax.plot(t, sm, color=colours[n], lw=1.2 if n in base else 1.6, label=n)
             res[(n, 'mean FSS')] = float(np.nanmean(s))
         ax.set_ylim(0, 1); ax.set_xlim(t.min(), t.max())
         ax.set_ylabel('Fractions Skill Score (FSS)'); ax.set_xlabel('Date')
@@ -97,7 +97,6 @@ def F7_intensity(D):
         ax.xaxis.set_major_locator(mdates.MonthLocator(interval=2 if span > 200 else 1))
         ax.xaxis.set_major_formatter(mdates.DateFormatter('%Y-%m-%d'))
         plt.setp(ax.get_xticklabels(), rotation=40, ha='right', rotation_mode='anchor')
-        ax.legend(loc='lower right', framealpha=0.9)
         # (b) MFSS per intensity bin
         width = 0.8 / len(order_b)
         labelled = set()                                    # one legend entry per model
@@ -121,7 +120,9 @@ def F7_intensity(D):
         bx.set_xlabel('Lightning stroke density bin (strokes km$^{-2}$ yr$^{-1}$)' if F7_UNITS == 'density'
                       else f'Lightning intensity bin (strokes per cell per {agg} h)')
         bx.set_title('(b) MFSS per lightning intensity bin')
-        bx.legend(loc='upper right', framealpha=0.9)
+        h, l = bx.get_legend_handles_labels()                # one legend for both panels, above them
+        ax.legend(h, l, loc='lower center', bbox_to_anchor=(0.5, 1.15), ncol=len(l), frameon=False,
+                  handlelength=1.6, columnspacing=1.8, borderaxespad=0)
     # strokes per cell per window → strokes km⁻² yr⁻¹ at the middle of the domain (for the caption)
     lat_mid = float(np.mean(c['lats']))
     cell_km2 = (6371.0 * np.deg2rad(0.25)) ** 2 * np.cos(np.deg2rad(lat_mid))
@@ -137,7 +138,7 @@ def F7_intensity(D):
          f"windows and error bars 95 % intervals from resampling {BLOCK_DAYS}-day blocks. One stroke per cell per "
          f"{agg} h is about {dens:.1f} strokes km$^{{-2}}$ yr$^{{-1}}$ at {lat_mid:.0f}°N. CAPE × P is the R14 "
          "parameterization of Romps et al. (2014), calibrated like the U-Net."
-         + (" In (b), also " + ' and '.join({'Climatology': "climatology (the training-year mean of the same "
+         + (" Baselines: " + ' and '.join({'Climatology': "climatology (the training-year mean of the same "
             "calendar month in every cell, calibrated like the U-Net)", 'Persistence': "persistence (the observed "
             "lightning of the previous window)"}.get(n, n) for n in base) + "." if base else ""))
 
