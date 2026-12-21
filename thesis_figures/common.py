@@ -943,7 +943,7 @@ def _models_for_skill(c):
     return [k for k in ['U-Net', 'Per-cell model', 'CAPE × P', 'Climatology', 'Persistence'] if k in c['M']]
 
 
-def _cases_figure(D, c, idx, name, caption, row_labels=None, cmap=None, density=False):
+def _cases_figure(D, c, idx, name, caption, row_labels=None, cmap=None, density=False, hist=None):
     """case-study maps: rows = windows idx, columns = WWLLN, U-Net, CAPE × P. Cells below the event threshold
     (THR strokes per cell) are white. density=True: values in strokes km⁻² yr⁻¹ (the window's count as a yearly
     rate, as Figure 1), log scale in whole decades; else strokes per cell per window. cmap: None = CASE_CMAP."""
@@ -974,11 +974,26 @@ def _cases_figure(D, c, idx, name, caption, row_labels=None, cmap=None, density=
             lab = pd.Timestamp(c['times'][t]).strftime('%d %b %Y %H UTC') if j == 0 else f"FSS {fmt(fss[n][t])}"
             ax.set_title(f"{n}: {lab}" if j else f"WWLLN: {lab}", fontsize=6.8, loc='left', pad=2)
         if row_labels:                                   # e.g. 'High FSS', on the left of each row
-            axs[r, 0].text(-0.2, 0.5, row_labels[r], transform=axs[r, 0].transAxes, rotation=90,
+            axs[r, 0].text(-0.3, 0.5, row_labels[r], transform=axs[r, 0].transAxes, rotation=90,
                            ha='center', va='center', fontweight='bold', fontsize=8)
     cb = colorbar(fig, im, axs, label, extend='max', shrink=0.7)
     if density:
         cb.set_ticks([10.0 ** k for k in range(int(np.log10(norm.vmin)), int(np.log10(norm.vmax)) + 1)])
+    if hist is not None:                                 # a histogram under the maps: where the cases sit
+        fig.canvas.draw()                                # (map positions are final only after drawing)
+        p0, p1 = axs[-1, 0].get_position(), axs[-1, -1].get_position()
+        H = fig.get_size_inches()[1]
+        hx = fig.add_axes([p0.x0, p0.y0 - 1.55 / H, p1.x1 - p0.x0, 1.0 / H])
+        hx.hist(hist['values'], bins=np.arange(0, 1.0001, 0.05), color='0.78', edgecolor='white', lw=0.6)
+        for k, (v, lab) in enumerate(hist['marks']):
+            hx.axvline(v, color='black', ls='--', lw=0.9)
+            hx.text(v, 1.03 + 0.13 * (k % 2), lab, transform=hx.get_xaxis_transform(), ha='center', va='bottom',
+                    fontsize=6.8)
+        hx.set_xlim(0, 1)
+        hx.set_xlabel(hist['xlabel'], fontsize=7.5); hx.set_ylabel('Number of windows', fontsize=7.5)
+        hx.tick_params(labelsize=7)
+        for sp in ('top', 'right'):
+            hx.spines[sp].set_visible(False)
     save(fig, name, caption)
 
 

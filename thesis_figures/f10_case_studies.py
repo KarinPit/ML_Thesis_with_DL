@@ -1,13 +1,18 @@
 """
-Figure 10: case studies — a window where the U-Net scores high, a typical one and one where it scores low
+Figure 10: case studies chosen by how often they happen — the U-Net's median window, a good and a poor one
 
 The cases are chosen by a fixed rule (stated in the caption), not by eye:
   1. only the most active test windows count (F10_ACTIVE_PCT % with the most observed strokes in the domain);
      in nearly empty windows the FSS jumps between 0 and 1 and says little;
-  2. among them: the window with the highest FSS of the U-Net, the one closest to the median FSS (typical) and
-     the one with the lowest FSS;
-  3. the three come from three different seasons (DJF, MAM, JJA, SON), so they are not one storm.
-Rows: high, typical, low. Columns: WWLLN, the U-Net and CAPE × P (both calibrated, as scored); FSS in each title.
+  2. among them, the windows closest to the MEDIAN FSS of the U-Net (the typical window: half score higher, half
+     lower), to the 90th percentile (a good window: 1 in 10 scores higher) and to the 10th percentile (a poor
+     window: 1 in 10 scores lower). Percentiles, not the single best and worst windows: each case stands for
+     something that happens in a known share of the windows;
+  3. the three come from three different seasons (if a window of another season lies within F10_PCT_TOL
+     percentile points), so they are not one storm.
+Under the maps: the FSS of all candidate windows, with the three cases marked. The terminal also prints, for the
+best 10 %, the middle 20 % and the worst 10 % of the windows, their seasons and how much of their lightning is
+over land — so the Discussion can say whether a case is typical of its group.
 
 Run just this item (on EC2, from the repo folder):
     python -m thesis_figures.f10_case_studies [--pred FILE] [--val] …   (same options as python -m thesis_figures)
@@ -22,70 +27,107 @@ from thesis_figures.f01_lightning_climatology import F1_CMAP
 
 # ── settings for this figure ────────────────────────────────────────────────────────────────
 F10_ACTIVE_PCT = 25                     # only the most active 25 % of the test windows are candidates
-F10_DIFF_SEASONS = True                 # the three cases from three different seasons
+F10_PCTS = {'high': 90, 'median': 50, 'low': 10}   # percentiles of the U-Net FSS that the three rows stand for
+F10_ROWS = {'high': '90th percentile', 'median': 'Median', 'low': '10th percentile'}
+F10_DIFF_SEASONS = True                 # the three cases from three different seasons …
+F10_PCT_TOL = 5                         # … if one lies within this many percentile points of the target
 F10_MODEL = 'U-Net'                     # whose FSS (3 × 3 cells, calibrated, as scored) picks the cases
-F10_ROWS = {'high': 'High FSS', 'typical': 'Typical FSS', 'low': 'Low FSS'}
 F10_FONTS = ['Times New Roman', 'Times', 'Liberation Serif', 'Nimbus Roman', 'STIXGeneral']   # as Figures 5–7
 F10_CMAP = F1_CMAP                      # colour map of Figure 1 (rainbow)
 F10_DENSITY = True                      # True: strokes km⁻² yr⁻¹ as Figure 1; False: strokes per cell per window
+F10_HIST = True                         # the FSS of all candidate windows under the maps, cases marked
 
 _SEASON = {12: 'DJF', 1: 'DJF', 2: 'DJF', 3: 'MAM', 4: 'MAM', 5: 'MAM', 6: 'JJA', 7: 'JJA', 8: 'JJA',
            9: 'SON', 10: 'SON', 11: 'SON'}
 
 
 def _pick(fss, cand, season):
-    """high, typical (closest to the median), low — each from a season not used yet (if possible)"""
-    med = float(np.median(fss[cand]))
-    rule = {'high': lambda p: max(p, key=lambda t: fss[t]), 'low': lambda p: min(p, key=lambda t: fss[t]),
-            'typical': lambda p: min(p, key=lambda t: abs(fss[t] - med))}
+    """the windows closest to the target percentiles of the FSS, the median first; another season if possible"""
+    vals = fss[cand]
+    prank = 100.0 * np.argsort(np.argsort(vals)) / max(len(vals) - 1, 1)     # percentile rank of each candidate
     picks, used = {}, set()
-    for kind in ['high', 'low', 'typical']:              # the two extremes first, then the typical one
-        pool = [t for t in cand if t not in picks.values() and not (F10_DIFF_SEASONS and season[t] in used)]
-        if not pool:
-            print(f"  F10: no candidate left in another season for '{kind}' — season rule relaxed", flush=True)
-            pool = [t for t in cand if t not in picks.values()]
-        picks[kind] = rule[kind](pool)
-        used.add(season[picks[kind]])
-    return picks, med
+    for kind in ['median', 'high', 'low']:
+        target = F10_PCTS[kind]
+        ranked = [i for i in sorted(range(len(cand)), key=lambda i: abs(prank[i] - target))
+                  if cand[i] not in {t for t, _ in picks.values()}]
+        i = next((i for i in ranked if abs(prank[i] - target) <= F10_PCT_TOL
+                  and not (F10_DIFF_SEASONS and season[cand[i]] in used)), None)
+        if i is None:
+            print(f"  F10: no window of another season near the {target}th percentile — season rule relaxed", flush=True)
+            i = ranked[0]
+        picks[kind] = (cand[i], prank[i])
+        used.add(season[cand[i]])
+    return picks, prank
 
 
 def F10_cases(D):
     c = D.core()
-    tot = c['obs'].sum((1, 2))
-    fss = fss_series(c['obs'], c['M'][F10_MODEL])
+    obs = c['obs']
+    tot = obs.sum((1, 2))
+    fss = fss_series(obs, c['M'][F10_MODEL])
     ok = np.isfinite(fss) & (tot > 0)
-    if ok.sum() < 3:
-        raise Missing('three test windows with lightning')
+    if ok.sum() < 10:
+        raise Missing('ten test windows with lightning')
     thr = float(np.percentile(tot[ok], 100 - F10_ACTIVE_PCT))
     cand = np.where(ok & (tot >= thr))[0]
     season = {t: _SEASON[pd.Timestamp(c['times'][t]).month] for t in cand}
-    picks, med = _pick(fss, cand, season)
-    kinds = ['high', 'typical', 'low']
-    idx = np.array([picks[k] for k in kinds])
-    fss_cp = fss_series(c['obs'], c['M']['CAPE × P']) if 'CAPE × P' in c['M'] else None
-    NUMBERS['F10'] = {'candidates': int(len(cand)), 'active_threshold_strokes': thr, 'median_fss': med,
-                      **{k: {'window': pd.Timestamp(c['times'][picks[k]]).strftime('%Y-%m-%d %H UTC'),
-                             'season': season[picks[k]], 'obs_strokes': float(tot[picks[k]]),
-                             'fss_unet': float(fss[picks[k]]),
-                             'fss_cape_p': float(fss_cp[picks[k]]) if fss_cp is not None else None} for k in kinds}}
+    picks, prank = _pick(fss, cand, season)
+    kinds = ['high', 'median', 'low']
+    idx = np.array([picks[k][0] for k in kinds])
+    fss_cp = fss_series(obs, c['M']['CAPE × P']) if 'CAPE × P' in c['M'] else None
+    land = (c['lsm'] >= LAND_LSM) if c['lsm'] is not None else None
+    land_share = lambda t: float(obs[t][land].sum() / obs[t].sum()) if land is not None else np.nan
+    pct = {k: float(np.percentile(fss[cand], F10_PCTS[k])) for k in kinds}
+    num = {'candidates': int(len(cand)), 'active_threshold_strokes': thr, 'fss_percentiles': pct}
     for k in kinds:
-        v = NUMBERS['F10'][k]
-        print(f"  F10 {k:<8} {v['window']}  ({v['season']})  {v['obs_strokes']:,.0f} strokes  FSS U-Net "
-              f"{v['fss_unet']:.2f}" + (f", CAPE × P {v['fss_cape_p']:.2f}" if fss_cp is not None else ''), flush=True)
+        t, r = picks[k]
+        num[k] = {'window': pd.Timestamp(c['times'][t]).strftime('%Y-%m-%d %H UTC'), 'season': season[t],
+                  'percentile_rank': float(r), 'obs_strokes': float(tot[t]), 'land_share': land_share(t),
+                  'fss_unet': float(fss[t]), 'fss_cape_p': float(fss_cp[t]) if fss_cp is not None else None}
+    # the groups each case stands for: their seasons and how much of their lightning is over land
+    groups = {'best 10 %': prank >= 90, 'middle 20 %': (prank >= 40) & (prank <= 60), 'worst 10 %': prank <= 10}
+    num['groups'] = {}
+    for g, m in groups.items():
+        ts = cand[m]
+        num['groups'][g] = {'n': int(len(ts)), 'fss_mean': float(fss[ts].mean()),
+                            'season_pct': {s: float(100 * np.mean([season[t] == s for t in ts]))
+                                           for s in ['DJF', 'MAM', 'JJA', 'SON']},
+                            'land_share_mean': float(np.nanmean([land_share(t) for t in ts]))}
+    NUMBERS['F10'] = num
+    print(f"\n  F10: {len(cand)} candidate windows (≥ {thr:,.0f} strokes); U-Net FSS 10th / 50th / 90th percentile "
+          f"{pct['low']:.2f} / {pct['median']:.2f} / {pct['high']:.2f}")
+    for k in kinds:
+        v = num[k]
+        print(f"    {F10_ROWS[k]:<16} {v['window']}  ({v['season']}, percentile {v['percentile_rank']:.0f})  "
+              f"{v['obs_strokes']:,.0f} strokes, {100 * v['land_share']:.0f} % over land  FSS U-Net {v['fss_unet']:.2f}"
+              + (f", CAPE × P {v['fss_cape_p']:.2f}" if fss_cp is not None else ''), flush=True)
+    print("    groups:                 n   FSS    DJF   MAM   JJA   SON   lightning over land")
+    for g, v in num['groups'].items():
+        sp = v['season_pct']
+        print(f"    {g:<20}{v['n']:>5}  {v['fss_mean']:.2f}  " + '  '.join(f"{sp[s]:>3.0f}%" for s in sp)
+              + f"   {100 * v['land_share_mean']:.0f} %", flush=True)
     serif = next((f for f in F10_FONTS if f in {x.name for x in font_manager.fontManager.ttflist}), 'STIXGeneral')
+    hist = None
+    if F10_HIST:
+        hist = {'values': fss[cand], 'xlabel': f'FSS of the {F10_MODEL} (3 × 3 cells) in the {len(cand)} most active '
+                                               'test windows',
+                'marks': [(fss[picks[k][0]], F10_ROWS[k]) for k in ['low', 'median', 'high']]}
     with plt.rc_context({'font.family': serif, 'mathtext.fontset': 'stix'}):
         _cases_figure(D, c, idx, 'F10_case_studies',
-                      f"Case studies chosen by a fixed rule: among the {F10_ACTIVE_PCT} % most active test windows "
-                      f"({len(cand)} windows with ≥ {thr:,.0f} observed strokes in the domain), the window with the "
-                      f"highest FSS of the {F10_MODEL} (top), the one closest to the median FSS ({med:.2f}; middle) "
-                      f"and the one with the lowest FSS (bottom)"
-                      + (", each from a different season" if F10_DIFF_SEASONS else "") + ". Columns: WWLLN "
-                      f"observations, the U-Net and CAPE × P (both calibrated, as scored), "
+                      f"Case studies chosen by how often they occur. Among the {F10_ACTIVE_PCT} % most active test "
+                      f"windows ({len(cand)} windows with ≥ {thr:,.0f} observed strokes in the domain), the windows "
+                      f"closest to the 90th percentile (top), the median (middle) and the 10th percentile (bottom) of "
+                      f"the FSS of the {F10_MODEL}"
+                      + (", each from a different season" if F10_DIFF_SEASONS else "") + ": half of these windows "
+                      "score higher than the middle case, and one in ten scores higher than the top case or lower "
+                      "than the bottom case. "
+                      + ("Bottom: the FSS of all candidate windows, with the three cases marked. " if F10_HIST else "")
+                      + "Columns: WWLLN observations, the U-Net and CAPE × P (both calibrated, as scored), "
                       + (f"as stroke density in strokes km⁻² yr⁻¹ (the window's count as a yearly rate, as in "
                          f"Figure 1; white: fewer than {THR:g} stroke per cell). " if F10_DENSITY else
                          f"in strokes per cell per {D.agg} h (white: < {THR:g}). ")
                       + "FSS (3 × 3 cells) in each panel title.",
-                      row_labels=[F10_ROWS[k] for k in kinds], cmap=F10_CMAP, density=F10_DENSITY)
+                      row_labels=[F10_ROWS[k] for k in kinds], cmap=F10_CMAP, density=F10_DENSITY, hist=hist)
 
 ITEM, make = 'F10', F10_cases
 
