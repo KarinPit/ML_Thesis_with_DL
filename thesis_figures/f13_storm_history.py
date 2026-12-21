@@ -34,7 +34,7 @@ F13_SCALE = 3                           # FSS neighbourhood (cells)
 F13_COLOURS = {'history': '#519F3E', 'control': '#8C8C8C'}   # the U-Net's green; control grey
 F13_SHOW_CONTROL = False                # True: also the control run (random past inputs) as a grey square
 # baselines as horizontal lines (they see no past weather; persistence IS the past: the previous window's lightning)
-F13_BASELINES = [('CAPE × P', '#3B76B0', '--')]   # more, e.g. ('Persistence', '#EE8636', '-.'), ('Climatology', '#8C8C8C', ':')
+F13_BASELINES = []                      # none; e.g. [('CAPE × P', '#3B76B0', '--'), ('Persistence', '#EE8636', '-.')]
 F13_FONTS = ['Times New Roman', 'Times', 'Liberation Serif', 'Nimbus Roman', 'STIXGeneral']
 
 
@@ -118,12 +118,14 @@ def F13_storm_history(D):
         ax.set_xlim(xt[0] - 0.08 * max(xt[-1], 12), xt[-1] + 0.08 * max(xt[-1], 12))
         ax.yaxis.grid(True, ls='--', color='0.85', lw=0.6, zorder=0); ax.set_axisbelow(True)
         ax.set_ylabel(f'FSS ({F13_SCALE} × {F13_SCALE} cells)')
-        ax.set_ylim(0, 1)
+        if base_res:                                     # with baselines: the whole 0–1 scale, as Figure 2
+            ax.set_ylim(0, 1)
         h, l = ax.get_legend_handles_labels()
         order = [l.index(x) for x in ['U-Net with past inputs', 'Control: random past inputs'] + [b for b, *_ in F13_BASELINES]
                  if x in l]
-        ax.legend([h[i] for i in order], [l[i] for i in order], loc='lower center', bbox_to_anchor=(0.5, 1.02), ncol=2,
-                  frameon=False, borderaxespad=0, handlelength=2.2, columnspacing=1.2)
+        if len(order) > 1:                               # one series needs no legend
+            ax.legend([h[i] for i in order], [l[i] for i in order], loc='lower center', bbox_to_anchor=(0.5, 1.02),
+                      ncol=2, frameon=False, borderaxespad=0, handlelength=2.2, columnspacing=1.2)
     te = c['te_years']
     save(fig, 'F13_storm_history',
          f"Does looking into the past help? FSS ({F13_SCALE} × {F13_SCALE} cells) of the U-Net trained with the inputs of "
