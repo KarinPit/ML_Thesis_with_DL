@@ -36,7 +36,7 @@ F10_PCT_TOL = 5                         # … if one lies within this many perce
 F10_FONTS = ['Times New Roman', 'Times', 'Liberation Serif', 'Nimbus Roman', 'STIXGeneral']   # as Figures 5–7
 F10_CMAP = F1_CMAP                      # colour map of Figure 1 (rainbow)
 F10_DENSITY = True                      # True: strokes km⁻² yr⁻¹ as Figure 1; False: strokes per cell per window
-F10_HIST = True                         # the score of all candidate windows under the maps, cases marked
+F10_HIST = False                        # True: the score of all candidate windows under the maps, cases marked
 
 _SEASON = {12: 'DJF', 1: 'DJF', 2: 'DJF', 3: 'MAM', 4: 'MAM', 5: 'MAM', 6: 'JJA', 7: 'JJA', 8: 'JJA',
            9: 'SON', 10: 'SON', 11: 'SON'}
