@@ -18,6 +18,7 @@ if __package__ in (None, ''):          # also works as: python thesis_figures/f1
 from thesis_figures.common import *    # noqa: F401,F403  settings, data loading, helpers
 import thesis_figures.common as C      # run-time settings: C.MONTHS, C.VAL_MODE, C.OUT_DIR
 from matplotlib import font_manager
+from thesis_figures.f01_lightning_climatology import F1_CMAP
 
 # ── settings for this figure ────────────────────────────────────────────────────────────────
 F10_ACTIVE_PCT = 25                     # only the most active 25 % of the test windows are candidates
@@ -25,6 +26,8 @@ F10_DIFF_SEASONS = True                 # the three cases from three different s
 F10_MODEL = 'U-Net'                     # whose FSS (3 × 3 cells, calibrated, as scored) picks the cases
 F10_ROWS = {'high': 'High FSS', 'typical': 'Typical FSS', 'low': 'Low FSS'}
 F10_FONTS = ['Times New Roman', 'Times', 'Liberation Serif', 'Nimbus Roman', 'STIXGeneral']   # as Figures 5–7
+F10_CMAP = F1_CMAP                      # colour map of Figure 1 (rainbow)
+F10_DENSITY = True                      # True: strokes km⁻² yr⁻¹ as Figure 1; False: strokes per cell per window
 
 _SEASON = {12: 'DJF', 1: 'DJF', 2: 'DJF', 3: 'MAM', 4: 'MAM', 5: 'MAM', 6: 'JJA', 7: 'JJA', 8: 'JJA',
            9: 'SON', 10: 'SON', 11: 'SON'}
@@ -77,9 +80,12 @@ def F10_cases(D):
                       f"highest FSS of the {F10_MODEL} (top), the one closest to the median FSS ({med:.2f}; middle) "
                       f"and the one with the lowest FSS (bottom)"
                       + (", each from a different season" if F10_DIFF_SEASONS else "") + ". Columns: WWLLN "
-                      f"observations, the U-Net and CAPE × P (both calibrated, as scored), in strokes per cell per "
-                      f"{D.agg} h (white: < {THR:g}). FSS (3 × 3 cells) in each panel title.",
-                      row_labels=[F10_ROWS[k] for k in kinds])
+                      f"observations, the U-Net and CAPE × P (both calibrated, as scored), "
+                      + (f"as stroke density in strokes km⁻² yr⁻¹ (the window's count as a yearly rate, as in "
+                         f"Figure 1; white: fewer than {THR:g} stroke per cell). " if F10_DENSITY else
+                         f"in strokes per cell per {D.agg} h (white: < {THR:g}). ")
+                      + "FSS (3 × 3 cells) in each panel title.",
+                      row_labels=[F10_ROWS[k] for k in kinds], cmap=F10_CMAP, density=F10_DENSITY)
 
 ITEM, make = 'F10', F10_cases
 

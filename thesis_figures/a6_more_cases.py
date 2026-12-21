@@ -18,7 +18,9 @@ def A6_more_cases(D):
     idx = idx[tot[idx] > 0]
     if not len(idx):
         raise Missing('further active windows')
-    _cases_figure(D, c, idx, 'A6_more_cases', "Further case studies: the most active test windows, in the layout of Fig. 10.")
+    from thesis_figures.f10_case_studies import F10_CMAP, F10_DENSITY      # the same colours and units as Fig. 10
+    _cases_figure(D, c, idx, 'A6_more_cases', "Further case studies: the most active test windows, in the layout of "
+                  "Fig. 10.", cmap=F10_CMAP, density=F10_DENSITY)
 
 ITEM, make = 'A6', A6_more_cases
 
