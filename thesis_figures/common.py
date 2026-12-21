@@ -1001,8 +1001,20 @@ def _cases_figure(D, c, idx, name, caption, row_labels=None, cmap=None, density=
 
 
 # ── model-based items (F11, F13c, O3) ────────────────────────────────────────────────────────
+def run_inputs_path(D):
+    """the aggregated file of the run's input set, e.g. jones_israel_12h_ALL_inoursburqir.nc (D.prep() reads the
+    file of the default input set in train_unet.py, which lacks Burq's and the cloud-top inputs); None if absent"""
+    m = re.search(r'_(in(?:ours|burq|ir)+)(?=_)', os.path.basename(D.pred_path or ''))
+    if not m or not D.prep_path:
+        return None
+    path = re.sub(r'(_in(?:ours|burq|ir)+)?\.nc$', f'_{m.group(1)}.nc', D.prep_path)
+    return path if os.path.exists(path) else None
+
+
 class ModelCtx:
-    """Rebuilds the model inputs exactly as train_unet.py does and loads a checkpoint."""
+    """Rebuilds the model inputs exactly as train_unet.py does and loads a checkpoint.
+    The checkpoint and the input file are those of the run in --pred (its run tag, e.g. '_inoursburqir'), not the
+    defaults of train_unet.py. Inputs are read and standardised only for the windows asked for (memory)."""
     def __init__(self, D, ckpt_path=None, n_lags=1):
         try:
             import torch, torch.nn as nn
@@ -1012,46 +1024,83 @@ class ModelCtx:
         cfg, c = D.cfg, D.core()
         if cfg.get('_model_src') is None:
             raise Missing(f'SimpleCNN class in {D.args.train_script}')
-        ckpt = ckpt_path or D.ckpt_path
+        tag = D.A.get('run_tag') if isinstance(D.A.get('run_tag'), str) else None
+        auto = (os.path.join(D.data_dir, f"unet_{D.agg}h_{D.A.get('loss') or 'poisson'}{D.stag}{tag}_best.pt")
+                if tag is not None else None)
+        ckpt = ckpt_path or (auto if auto and os.path.exists(auto) else D.ckpt_path)
         if not ckpt or not os.path.exists(ckpt):
             raise Missing(f'checkpoint {ckpt}')
         if (D.A.get('loss') or 'poisson') != 'poisson':
             raise Missing('a Poisson model (this item reads the model output as a Poisson rate)')
         ns = {'nn': nn, 'torch': torch}
         exec(cfg['_model_src'], ns)
-        ds = D.prep()
         feats = list(D.A.get('features') or cfg['feature_name'])
         logf = list(D.A.get('log_features') or cfg.get('LOG_FEATURES', []))
-        dsm = ds[feats].copy()
-        for v in logf:
-            if v in dsm:
-                dsm[v] = np.log1p(dsm[v].clip(min=0))
-        tr = dsm.isel(time=c['idx_tr'])
-        if D.A.get('norm', 'month') == 'all':          # one mean/std per input (train_unet.py NORM = 'all')
-            Z = ((dsm - tr.mean(dim=['time', 'lat', 'lon'])) / tr.std(dim=['time', 'lat', 'lon'])).fillna(0)
-        else:                                            # per calendar month (older runs, --norm month)
-            xm = tr.groupby('time.month').mean(dim=['time', 'lat', 'lon'])
-            xs = tr.groupby('time.month').std(dim=['time', 'lat', 'lon'])
-            Z = ((dsm.groupby('time.month') - xm).groupby('time.month') / xs).fillna(0)
-        self.Z = np.nan_to_num(np.stack([Z[v].values for v in feats], axis=1)).astype('float32')   # (T, F, y, x)
-        self.feats, self.n_lags = feats, n_lags
+        ds, src_name = D.prep(), os.path.basename(D.prep_path or '?')
+        if not set(feats) <= set(ds.data_vars):          # the run used inputs the default file does not have
+            path = run_inputs_path(D)
+            if path is None:
+                raise Missing(f'the aggregated file with the inputs {sorted(set(feats) - set(ds.data_vars))}')
+            ds = xr.open_dataset(path)
+            ds = ds.sel(lat=c['lats'], lon=c['lons'], method='nearest').assign_coords(lat=c['lats'], lon=c['lons'])
+            src_name = os.path.basename(path)
+        print(f"    model: {os.path.basename(ckpt)}, inputs from {src_name}", flush=True)
+        self.ds, self.feats, self.logf, self.n_lags, self.c = ds, feats, logf, n_lags, c
+        self.t_index = {t: i for i, t in enumerate(ds.time.values)}
+        self.step = np.timedelta64(D.agg, 'h')
+        self.norm_all = D.A.get('norm', 'month') == 'all'
+        # standardisation as train_unet.py: mean and std of the TRAINING windows, after log(1 + x); one input at a time
+        tr = np.array(sorted(self.t_index[t] for t in c['ds_times'][c['idx_tr']] if t in self.t_index))
+        mon_tr = pd.DatetimeIndex(ds.time.values[tr]).month
+        self.stats = {}
+        for v in feats:
+            x = self._raw(v, tr).astype('float64')
+            if self.norm_all:                            # one mean/std per input (train_unet.py NORM = 'all')
+                self.stats[v] = {0: (np.nanmean(x), np.nanstd(x))}
+            else:                                        # per calendar month (older runs); other months: overall
+                self.stats[v] = {m: (np.nanmean(x[mon_tr == m]), np.nanstd(x[mon_tr == m])) for m in np.unique(mon_tr)}
+                self.stats[v][0] = (np.nanmean(x), np.nanstd(x))
         self.model = ns['SimpleCNN'](len(feats) * n_lags, len(c['lats']), len(c['lons']))
         self.model.load_state_dict(torch.load(ckpt, map_location='cpu'))
         self.model.eval()
-        self.t_index = {t: i for i, t in enumerate(ds.time.values)}
-        self.step = np.timedelta64(D.agg, 'h')
-        self.ds_times = ds.time.values
-        self.c = c
+
+    def _raw(self, v, pos):
+        da = self.ds[v]
+        x = (da.isel(time=pos).values if 'time' in da.dims          # a constant field (lsm) may have no time axis
+             else np.broadcast_to(da.values, (len(pos),) + da.shape)).astype('float32')
+        return np.log1p(np.clip(x, 0, None)) if v in self.logf else x
+
+    def _z(self, pos):
+        """standardised inputs (len(pos), F, y, x) of the windows at positions pos of the input file"""
+        mon = pd.DatetimeIndex(self.ds.time.values[pos]).month
+        out = np.empty((len(pos), len(self.feats)) + (len(self.c['lats']), len(self.c['lons'])), dtype='float32')
+        for k, v in enumerate(self.feats):
+            x, st = self._raw(v, pos), self.stats[v]
+            if self.norm_all:
+                z = (x - st[0][0]) / st[0][1]
+            else:
+                mu = np.array([st.get(m, st[0])[0] for m in mon])[:, None, None]
+                sd = np.array([st.get(m, st[0])[1] for m in mon])[:, None, None]
+                z = (x - mu) / sd
+            out[:, k] = np.nan_to_num(z)                # missing values → 0 (the training mean), as train_unet.py
+        return out
 
     def inputs(self, idx):
-        """(n, F·n_lags, y, x); slots ordered oldest → newest. Windows without history are dropped."""
-        keep, X = [], []
+        """(n, F·n_lags, y, x); slots ordered oldest → newest. Windows without history are dropped.
+        idx: positions in D.prep() (c['idx_tr'], c['idx_va'], c['idx_te'])."""
+        times = self.c['ds_times']
+        keep, src = [], []
         for i in idx:
-            src = [self.t_index.get(self.ds_times[i] - k * self.step) for k in range(self.n_lags - 1, -1, -1)]
-            if any(s is None for s in src):
+            s = [self.t_index.get(times[i] - k * self.step) for k in range(self.n_lags - 1, -1, -1)]
+            if any(x is None for x in s):
                 continue
-            keep.append(i); X.append(np.concatenate([self.Z[s] for s in src], axis=0))
-        return np.array(keep, dtype=int), np.stack(X)
+            keep.append(i); src.append(s)
+        if not keep:
+            raise Missing('model inputs for the requested windows')
+        uniq, inv = np.unique(np.array(src).ravel(), return_inverse=True)
+        Zu = self._z(uniq)
+        X = Zu[inv].reshape((len(keep), self.n_lags * len(self.feats)) + Zu.shape[2:])
+        return np.array(keep, dtype=int), X
 
     def rate(self, X, bs=32):
         torch = self.torch
