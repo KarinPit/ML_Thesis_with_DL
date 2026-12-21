@@ -8,6 +8,7 @@ class) straight from train_unet.py, so it always audits the configuration you ac
     python audit.py --quick         # data + leakage checks + baselines only (no training)
     python audit.py --pred unet_12h_poisson_top7_OND_predictions.nc   # audit a different run
     python audit.py --months 10 11 12   # the Oct–Dec run (default: ACTIVE_MONTHS of train_unet.py)
+    python audit.py --inputs ours+burq+ir   # the final model (15 inputs), like train_unet.py --inputs
 (the loss and window length come from train_unet.py — set LOSS / AGG_HOURS there first)
 
 Nothing is overwritten: checkpoints, caches and prediction files are only read.
@@ -80,13 +81,20 @@ parser.add_argument('--pred', default=None, help='predictions file to audit (def
 parser.add_argument('--config', default='train_unet.py', help='training script to read settings from')
 parser.add_argument('--months', type=int, nargs='+',
                     help='which run: its months, like train_unet.py --months (default: ACTIVE_MONTHS in train_unet.py)')
+parser.add_argument('--inputs', choices=['ours', 'burq', 'ours+burq', 'ours+burq+ir'],
+                    help='which input set, like train_unet.py --inputs (default: INPUTS in train_unet.py)')
 parser.add_argument('--seeds', type=int, default=3, help='number of seeds for the real-model repeat (default 3)')
 parser.add_argument('--max-epochs', type=int, default=60, help='epoch cap for control trainings (default 60)')
 parser.add_argument('--shift-days', type=int, default=7, help='time shift for the shifted-input control')
 parser.add_argument('--fig-dir', default=None, help='default: figures/audit/<run name>')
 args = parser.parse_args()
 
-cfg = read_train_config(args.config, {'ACTIVE_MONTHS': sorted(set(args.months))} if args.months else None)
+_over = {}
+if args.months:
+    _over['ACTIVE_MONTHS'] = sorted(set(args.months))
+if args.inputs:
+    _over['INPUTS'] = args.inputs
+cfg = read_train_config(args.config, _over or None)
 need = ['DATA_DIR', 'DATA_PATH', 'PREP_PATH', 'CKPT_PATH', 'OUT_PATH', 'LOSS', 'feature_name', 'output_name',
         'LOG_FEATURES', 'VAL_YEARS', 'TEST_YEARS', 'ACTIVE_MONTHS', 'AGG_HOURS',
         'LAT_MIN', 'LAT_MAX', 'LON_MIN', 'LON_MAX', 'SEED', 'BATCH_SIZE', 'LR', 'PATIENCE']
@@ -686,7 +694,11 @@ else:
 
     # shuffled targets: inputs and targets no longer belong together
     rng = np.random.default_rng(123)
-    shuf = train_model(cfg['SEED'], Xtr, ytr[torch.tensor(rng.permutation(len(ytr)))], Xva, yva)
+    # the validation lightning is shuffled too: early stopping on the REAL validation lightning would pick the
+    # epoch whose (meaningless) output happens to fit real storms best, which lets real information back in.
+    # (The calibration uses only the distribution of the validation lightning, which shuffling does not change.)
+    shuf = train_model(cfg['SEED'], Xtr, ytr[torch.tensor(rng.permutation(len(ytr)))],
+                       Xva, yva[torch.tensor(rng.permutation(len(yva)))])
     ctrl['shuffled targets'], _, _ = evaluate(shuf)
     clim_fss = rows['climatology (calibrated)']['FSS mean']
     report('PASS' if ctrl['shuffled targets']['FSS mean'] <= clim_fss + 0.05 else 'FAIL',
