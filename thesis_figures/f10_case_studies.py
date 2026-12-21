@@ -1,5 +1,13 @@
 """
-Figure 10: case studies chosen by how often they happen — where the U-Net beats CAPE × P, and where it does not
+Figure 10: case studies — how the models act on a weak, a regular and an extreme lightning window
+
+F10_SELECT = 'intensity' (default): the test windows with lightning are put in three classes by how much lightning
+WWLLN observed in the whole domain (percentiles of the domain total, F10_CLASSES: weak, regular, extreme), and ONE
+window is drawn at random from each class (fixed random seed, so the figure can be reproduced). The selection does
+not look at any model score, so it cannot favour a model. The caption and the terminal give, for every class,
+the mean FSS of both models over ALL its windows — the random case is an example, the class mean is the result.
+
+The other two choices (older versions of this figure):
 
 The cases are chosen by a fixed rule (stated in the caption), not by eye:
   1. only the most active test windows count (F10_ACTIVE_PCT % with the most observed strokes in the domain);
@@ -27,7 +35,11 @@ from matplotlib import font_manager
 from thesis_figures.f01_lightning_climatology import F1_CMAP
 
 # ── settings for this figure ────────────────────────────────────────────────────────────────
-F10_SELECT = 'gain'                     # 'gain': FSS of the U-Net − FSS of CAPE × P; 'fss': FSS of the U-Net
+F10_SELECT = 'intensity'                # 'intensity': random window per lightning class (see above);
+                                        # 'gain': percentiles of FSS U-Net − FSS CAPE × P; 'fss': of FSS U-Net
+# 'intensity': (key, row label, percentile range of the domain's observed strokes among windows with lightning)
+F10_CLASSES = [('weak', 'Weak', (10, 33)), ('regular', 'Regular', (33, 67)), ('extreme', 'Extreme', (95, 100))]
+F10_RANDOM_SEED = 0                     # which random window per class (change it to see other examples)
 F10_ACTIVE_PCT = 25                     # only the most active 25 % of the test windows are candidates
 F10_PCTS = {'high': 90, 'median': 50, 'low': 10}   # percentiles of the score that the three rows stand for
 F10_ROWS = {'high': '90th percentile', 'median': 'Median', 'low': '10th percentile'}
@@ -61,12 +73,77 @@ def _pick(score, cand, season):
     return picks, prank
 
 
+def _serif():
+    return next((f for f in F10_FONTS if f in {x.name for x in font_manager.fontManager.ttflist}), 'STIXGeneral')
+
+
+def _units_txt(D):
+    return (f"as stroke density in strokes km⁻² yr⁻¹ (the window's count as a yearly rate, as in Figure 1; white: "
+            f"fewer than {THR:g} stroke per cell). " if F10_DENSITY else
+            f"in strokes per cell per {D.agg} h (white: < {THR:g}). ")
+
+
+def _ord(n):
+    n = int(n)
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
+def _by_intensity(D, c, tot, fss, fss_cp):
+    """one random window from each class of observed lightning activity, and the class means of the FSS"""
+    obs = c['obs']
+    has = np.where((tot > 0) & np.isfinite(fss))[0]
+    land = (c['lsm'] >= LAND_LSM) if c['lsm'] is not None else None
+    rng = np.random.default_rng(F10_RANDOM_SEED)
+    idx, labels, num, cap = [], [], {'random_seed': F10_RANDOM_SEED, 'windows_with_lightning': int(len(has))}, []
+    print(f"\n  F10: {len(has)} test windows with lightning; one random window per class (seed {F10_RANDOM_SEED})")
+    for key, lab, (p0, p1) in F10_CLASSES:
+        lo, hi = np.percentile(tot[has], [p0, p1])
+        members = has[(tot[has] >= lo) & ((tot[has] <= hi) if p1 >= 100 else (tot[has] < hi))]
+        if not len(members):
+            raise Missing(f'test windows in the {lab.lower()} class')
+        t = int(rng.choice(members))
+        u = mean_ci(fss[members], c['blocks'][members])
+        cp = mean_ci(fss_cp[members], c['blocks'][members]) if fss_cp is not None else (np.nan,) * 3
+        better = float(100 * np.mean(fss_cp[members] > fss[members])) if fss_cp is not None else np.nan
+        num[key] = {'percentiles': [p0, p1], 'strokes_range': [float(lo), float(hi)], 'n': int(len(members)),
+                    'fss_unet_mean': [float(x) for x in u], 'fss_cape_p_mean': [float(x) for x in cp],
+                    'pct_cape_p_better': better,
+                    'case': {'window': pd.Timestamp(c['times'][t]).strftime('%Y-%m-%d %H UTC'),
+                             'obs_strokes': float(tot[t]),
+                             'land_share': float(obs[t][land].sum() / obs[t].sum()) if land is not None else None,
+                             'fss_unet': float(fss[t]),
+                             'fss_cape_p': float(fss_cp[t]) if fss_cp is not None else None}}
+        v = num[key]
+        rng_txt = f"≥ {lo:,.0f}" if p1 >= 100 else f"{lo:,.0f}–{hi:,.0f}"
+        print(f"    {lab:<8} {_ord(p0)}–{_ord(p1)} pct, {rng_txt} strokes, {len(members)} windows: mean FSS U-Net {u[0]:.2f} "
+              f"[{u[1]:.2f}, {u[2]:.2f}], CAPE × P {cp[0]:.2f} [{cp[1]:.2f}, {cp[2]:.2f}]; CAPE × P higher in "
+              f"{better:.0f} %", flush=True)
+        print(f"             case {v['case']['window']}: {tot[t]:,.0f} strokes"
+              + (f", {100 * v['case']['land_share']:.0f} % over land" if land is not None else '')
+              + f", FSS U-Net {fss[t]:.2f}" + (f", CAPE × P {fss_cp[t]:.2f}" if fss_cp is not None else ''), flush=True)
+        idx.append(t); labels.append(lab)
+        cap.append(f"{lab.lower()} ({'top ' + str(100 - p0) + ' %' if p1 >= 100 else f'{_ord(p0)}–{_ord(p1)} percentile'}, "
+                   f"{rng_txt} strokes, {len(members)} windows; mean FSS {u[0]:.2f} for the U-Net and {cp[0]:.2f} for "
+                   "CAPE × P)")
+    NUMBERS['F10'] = num
+    with plt.rc_context({'font.family': _serif(), 'mathtext.fontset': 'stix'}):
+        _cases_figure(D, c, np.array(idx), 'F10_case_studies',
+                      "Case studies: one window drawn at random (fixed random seed) from each of three classes of "
+                      f"lightning activity in the test year, defined by the number of WWLLN strokes observed in the "
+                      f"domain among the {len(has)} test windows with lightning: " + '; '.join(cap) + ". The "
+                      "selection does not use any model score. Columns: WWLLN observations, the U-Net and CAPE × P "
+                      "(both calibrated, as scored), " + _units_txt(D) + "FSS (3 × 3 cells) in each panel title.",
+                      row_labels=labels, cmap=F10_CMAP, density=F10_DENSITY)
+
+
 def F10_cases(D):
     c = D.core()
     obs = c['obs']
     tot = obs.sum((1, 2))
     fss = fss_series(obs, c['M']['U-Net'])
     fss_cp = fss_series(obs, c['M']['CAPE × P']) if 'CAPE × P' in c['M'] else None
+    if F10_SELECT == 'intensity':
+        return _by_intensity(D, c, tot, fss, fss_cp)
     gain = F10_SELECT == 'gain'
     if gain and fss_cp is None:
         raise Missing('CAPE × P (needed for F10_SELECT = "gain")')
