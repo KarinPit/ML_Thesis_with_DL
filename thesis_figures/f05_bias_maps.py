@@ -17,8 +17,10 @@ from matplotlib import font_manager
 from thesis_figures.f01_lightning_climatology import wwlln_climatology, decade_limits
 
 # ── settings for this figure ────────────────────────────────────────────────────────────────
-# (panel title, 'M' = as scored (calibrated) or 'RAW' = model output before calibration, model)
-F5_MODELS = [('CAPE × P', 'M', 'CAPE × P'), ('U-Net, uncalibrated', 'RAW', 'U-Net'), ('U-Net', 'M', 'U-Net')]
+# (panel title, 'RAW' = expected strokes before calibration or 'M' = calibrated, model); two per row, under the
+# observed map: first row uncalibrated, second row calibrated (as Figure 6)
+F5_MODELS = [('Uncalibrated CAPE × P', 'RAW', 'CAPE × P'), ('Uncalibrated U-Net', 'RAW', 'U-Net'),
+             ('Calibrated CAPE × P', 'M', 'CAPE × P'), ('Calibrated U-Net', 'M', 'U-Net')]
 F5_OBS_CMAP = 'rainbow'                 # as Jones et al. (and our Figure 1)
 F5_DIFF_CMAP = 'bwr'                    # red = too much, blue = too little
 F5_DIFF_LIMIT = 1.0                     # ± colour-scale limit (strokes km⁻² yr⁻¹); None = a round number from the data
@@ -62,17 +64,18 @@ def F5_bias_maps(D):
     stats = {}
     with plt.rc_context(rc):
         n = 1 + len(panels)
-        nrow = int(np.ceil(n / 2))
+        nrow = 1 + int(np.ceil(len(panels) / 2))
         mw, mh = 2.65, 2.65 / ((lons.max() - lons.min() + 0.25) / (lats.max() - lats.min() + 0.25))
         W, H = W2, 0.28 + nrow * mh + (nrow - 1) * 0.46 + 0.30
         fig = plt.figure(figsize=(W, H))
-        rect = lambda r, k: [(0.45 + k * 3.42) / W, (H - 0.28 - (r + 1) * mh - r * 0.46) / H, mw / W, mh / H]
-        crect = lambda r, k: [(0.45 + k * 3.42 + mw + 0.07) / W, (H - 0.28 - (r + 1) * mh - r * 0.46) / H, 0.09 / W, mh / H]
+        xoff = lambda r, k: 0.45 + (1.71 if r == 0 else k * 3.42)            # row 0: the observed map, centred
+        rect = lambda r, k: [xoff(r, k) / W, (H - 0.28 - (r + 1) * mh - r * 0.46) / H, mw / W, mh / H]
+        crect = lambda r, k: [(xoff(r, k) + mw + 0.07) / W, (H - 0.28 - (r + 1) * mh - r * 0.46) / H, 0.09 / W, mh / H]
         kw = {'projection': PROJ} if PROJ is not None else {}
         for i in range(n):
-            r, k = divmod(i, 2)
+            r, k = (0, 0) if i == 0 else (1 + (i - 1) // 2, (i - 1) % 2)
             ax = fig.add_axes(rect(r, k), **kw)
-            ticks = (r == nrow - 1 or i + 2 >= n, k == 0)
+            ticks = (r == nrow - 1 or (r > 0 and i + 2 > n), k == 0 or r == 0)
             if i == 0:
                 lims = decade_limits(wwlln_climatology(c)[0]) if F5_OBS_LIMITS == 'F1' else F5_OBS_LIMITS
                 norm = mcolors.LogNorm(*lims)
@@ -112,8 +115,9 @@ def F5_bias_maps(D):
          + ' '.join(f"({'abcdefgh'[i + 1]}) {t} minus observed." for i, (t, _) in enumerate(panels))
          + f" Red: the model gives more lightning than observed; blue: less (linear scale, ±{lim:g} strokes km⁻² "
          "yr⁻¹). Grey dots mark cells where the difference is not significant: its 95 % interval, from resampling "
-         f"{BLOCK_DAYS}-day blocks of test windows, contains zero. 'Uncalibrated' is the expected number of strokes "
-         "(Poisson rate) before quantile mapping; the other panels show the calibrated predictions that are scored. "
+         f"{BLOCK_DAYS}-day blocks of test windows, contains zero. Uncalibrated: the expected numbers of strokes (the "
+         "U-Net's Poisson rate; CAPE × P with its constant fitted on the training years); calibrated: after quantile "
+         "mapping, as scored. "
          + ' '.join(f"{t}: mean ratio {s['mean_ratio']:.2f}, significant in {100 * s['frac_significant']:.0f} % of "
                     "cells." for t, s in stats.items()))
 
