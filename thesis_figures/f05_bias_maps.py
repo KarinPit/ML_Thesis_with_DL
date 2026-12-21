@@ -20,7 +20,8 @@ from matplotlib import font_manager
 F5_MODELS = [('CAPE × P', 'M', 'CAPE × P'), ('U-Net, uncalibrated', 'RAW', 'U-Net'), ('U-Net', 'M', 'U-Net')]
 F5_OBS_CMAP = 'rainbow'                 # as Jones et al. (and our Figure 1)
 F5_DIFF_CMAP = 'bwr'                    # red = too much, blue = too little
-F5_DIFF_LIMIT = None                    # ± colour-scale limit (strokes km⁻² yr⁻¹); None = a round number from the data
+F5_DIFF_LIMIT = 1.0                     # ± colour-scale limit (strokes km⁻² yr⁻¹); None = a round number from the data
+F5_OBS_LIMITS = (1e-5, 1e1)             # observed panel, log scale (strokes km⁻² yr⁻¹); None = from the data
 F5_FONTS = ['Times New Roman', 'Times', 'Liberation Serif', 'Nimbus Roman', 'STIXGeneral']   # as Figure 7
 F5_NOT_SIG = '0.45'                     # colour of the dots on cells without a significant difference
 
@@ -73,7 +74,7 @@ def F5_bias_maps(D):
             ticks = (r == nrow - 1 or i + 2 >= n, k == 0)
             if i == 0:
                 pos = obs_d[obs_d > 0]
-                norm = mcolors.LogNorm(vmin=np.percentile(pos, 1), vmax=np.percentile(pos, 99.5))
+                norm = mcolors.LogNorm(*(F5_OBS_LIMITS or (np.percentile(pos, 1), np.percentile(pos, 99.5))))
                 cmap = plt.get_cmap(F5_OBS_CMAP).copy(); cmap.set_bad('white')
                 im = draw_map(ax, c, np.where(obs_d > 0, obs_d, np.nan), cmap, norm, ticks=ticks)
                 ax.set_title('(a) Observed lightning', pad=3)
@@ -93,6 +94,12 @@ def F5_bias_maps(D):
                                 'frac_significant': float(1 - ns.mean())}
             cax = fig.add_axes(crect(r, k))
             cb = fig.colorbar(im, cax=cax, extend=ext)
+            if i == 0:
+                cb.set_ticks([10.0 ** k for k in range(int(np.floor(np.log10(norm.vmin))),
+                                                       int(np.ceil(np.log10(norm.vmax))) + 1)])
+            else:                                        # −1.00, −0.75 … 1.00, as in Jones et al.
+                cb.set_ticks(np.round(np.linspace(-lim, lim, 9), 6))
+                cb.ax.yaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f'{v:.2f}'.replace('-', '−')))
             cb.set_label('strokes km$^{-2}$ yr$^{-1}$', fontsize=7.5); cb.ax.tick_params(labelsize=7)
             cb.outline.set_linewidth(0.5)
     NUMBERS['F5'] = {**stats, 'colour_limit': float(lim)}
