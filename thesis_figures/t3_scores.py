@@ -24,7 +24,7 @@ T3_TITLE = ('Table 3', 'Scores of the U-Net and the Baselines on the Test Year')
 T3_MODELS = ['U-Net', 'U-Net (raw)', 'Per-cell model', 'CAPE × P', 'Persistence', 'Climatology']   # if present
 T3_NAMES = {'U-Net (raw)': 'U-Net, uncalibrated'}            # how a model is called in the table
 T3_GAIN_OVER = ['CAPE × P', 'Persistence']                   # paired FSS gain of the U-Net, given in the note
-T3_WORD_WIDTHS = [1.25, 1.02, 1.02, 0.45, 0.62, 0.45, 0.78, 0.68]   # inches, Word table (sum ≤ 6.27)
+T3_WORD_WIDTHS = [1.30, 1.04, 1.04, 0.48, 0.48, 0.48, 0.78, 0.67]   # inches, Word table (sum ≤ 6.27)
 
 
 def T3_scores(D):
@@ -49,14 +49,15 @@ def T3_scores(D):
         o, pm = (obs, pred) if v is None else (obs[v], pred[v])
         ratio = float(pm.mean() / max(o.mean(), 1e-12))
         rows.append([T3_NAMES.get(n, n), f"{f2(m3)} [{f2(lo)}, {f2(hi)}]", f"{f2(pf)} [{f2(plo)}, {f2(phi)}]",
-                     f2(cat['POD']), f2(cat['SR']), f2(cat['F1']), f2(cat['freq_bias']), f2(ratio)])
+                     f2(cat['POD']), f2(1 - cat['SR']), f2(cat['F1']), f2(cat['freq_bias']), f2(ratio)])
         NUMBERS.setdefault('T3', {})[n] = {
             'fss3': [m3, lo, hi], 'pooled_fss3': [pf, plo, phi],
             'fss1': float(np.nanmean(fss_series(obs, pred, w=1, valid=v))),
-            'fss5': float(np.nanmean(fss_series(obs, pred, w=5, valid=v))), **cat, 'mean_ratio': ratio}
+            'fss5': float(np.nanmean(fss_series(obs, pred, w=5, valid=v))), **cat, 'FAR': 1 - cat['SR'],
+            'mean_ratio': ratio}
         if n in T3_GAIN_OVER:
             gains[n] = paired_ci(s_unet, s3, blocks)
-    columns = ['Model', 'FSS\n[95% CI]', 'Pooled FSS\n[95% CI]', 'POD', 'Success\nratio', 'F1', 'Frequency\nbias',
+    columns = ['Model', 'FSS\n[95% CI]', 'Pooled FSS\n[95% CI]', 'POD', 'FAR', 'F1', 'Frequency\nbias',
                'Mean\nratio']
     te = c['te_years']
     gain_txt = ' '.join(f"The FSS of the U-Net exceeds that of {n} by {g[0]:.2f} [{g[1]:.2f}, {g[2]:.2f}]."
@@ -64,7 +65,8 @@ def T3_scores(D):
     note = (f"Test year{'s' if len(te) > 1 else ''} {', '.join(map(str, te))}: {len(obs)} windows of {D.agg} h; an "
             f"event is ≥ {THR:g} stroke per 0.25° cell. FSS: fractions skill score over 3 × 3 cells, averaged over "
             "the windows; pooled FSS: the same with all windows added together. POD (probability of detection) = "
-            "hits / (hits + misses); success ratio = hits / (hits + false alarms); F1 = 2 × hits / (2 × hits + "
+            "hits / (hits + misses); FAR (false alarm ratio) = false alarms / (hits + false alarms), lower is better; "
+            "F1 = 2 × hits / (2 × hits + "
             "misses + false alarms); frequency bias = predicted / observed number of event cells; mean ratio = mean "
             "predicted / mean observed strokes (1 = unbiased). The baselines are calibrated with the same quantile "
             f"mapping as the U-Net (fitted on {', '.join(map(str, c['va_years']))}); persistence is the observed "
