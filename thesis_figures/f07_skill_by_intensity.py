@@ -22,7 +22,11 @@ F7_MODELS = [('CAPE × P', '#3B76B0'), ('U-Net', '#519F3E')]   # (model, colour)
 # more runs, shown in Jones et al.'s orange between the two, e.g. the U-Net with our first 8 inputs:
 #   F7_EXTRA = {'U-Net, 8 inputs': 'unet_12h_poisson_ALL_predictions.nc'}   (file in the data folder)
 F7_EXTRA = {}
-F7_EXTRA_COLOURS = ['#EE8636', '#8C613C', '#DC7EC0']
+F7_EXTRA_COLOURS = ['#8C613C', '#DC7EC0', '#B07AA1']
+# baselines, in panel (b) only, before the models (in (a) they would crowd the two lines); [] = none:
+#   climatology = the training-year mean of the same calendar month in every cell (calibrated like the U-Net)
+#   persistence = the observed lightning of the previous window
+F7_BASELINES = [('Climatology', '#8C8C8C'), ('Persistence', '#EE8636')]
 F7_SMOOTH_DAYS = 15                       # running mean of panel (a), in days
 # intensity bins, one order of magnitude each as in Jones et al.:
 #   'density': stroke density in strokes km⁻² yr⁻¹ (their units; 1 stroke per cell per 12 h ≈ 1.1–1.3)
@@ -62,6 +66,10 @@ def F7_intensity(D):
         colours[n] = F7_EXTRA_COLOURS[k % len(F7_EXTRA_COLOURS)]
     order = [n for n, _ in F7_MODELS[:1] if n in preds] + list(extra) + [n for n, _ in F7_MODELS[1:] if n in preds]
     preds.update(extra)
+    base = [n for n, _ in F7_BASELINES if n in c['M']]
+    colours.update(dict(F7_BASELINES))
+    preds.update({n: c['M'][n] for n in base})
+    order_b = base + order                                  # panel (b): baselines first, then the models
     t = pd.DatetimeIndex(c['times'])
     agg = D.agg
     num = lambda v: f"{v:,.0f}" if float(v).is_integer() else f"{v:g}"      # plain numbers: 1, 10, 100, 1,000
@@ -91,18 +99,20 @@ def F7_intensity(D):
         plt.setp(ax.get_xticklabels(), rotation=40, ha='right', rotation_mode='anchor')
         ax.legend(loc='lower right', framealpha=0.9)
         # (b) MFSS per intensity bin
-        width = 0.8 / len(order)
-        for k, n in enumerate(order):
+        width = 0.8 / len(order_b)
+        labelled = set()                                    # one legend entry per model
+        for k, n in enumerate(order_b):
             for j, (lo, hi) in enumerate(F7_BINS):
                 s = fss_series(obs_b, conv(preds[n]), thr=lo, hi=hi if np.isfinite(hi) else None, valid=D.valid(n, c))
                 mu, l, h = mean_ci(s, c['blocks'])
                 res[(n, f'bin {lo:g}–{hi:g}')] = (mu, l, h)          # plain text in thesis_numbers.json
                 if not np.isfinite(mu):
                     continue
-                bx.bar(j + (k - (len(order) - 1) / 2) * width, mu, width, color=colours[n], zorder=2,
-                       label=n if j == 0 else None,
+                bx.bar(j + (k - (len(order_b) - 1) / 2) * width, mu, width, color=colours[n], zorder=2,
+                       label=None if n in labelled else n,
                        yerr=[[mu - l], [h - mu]] if np.isfinite(l) else None,
                        error_kw={'lw': 1.4, 'capsize': 4, 'capthick': 1.4, 'ecolor': 'black', 'zorder': 3})
+                labelled.add(n)
         bx.set_xticks(range(len(F7_BINS))); bx.set_xticklabels(labels)
         # (short labels: no need to tilt them)
         bx.set_ylim(0, 1); bx.set_xlim(-0.6, len(F7_BINS) - 0.4)
@@ -126,7 +136,10 @@ def F7_intensity(D):
          f"magnitude wide{', in stroke density' if F7_UNITS == 'density' else ''}; bars are the mean over the "
          f"windows and error bars 95 % intervals from resampling {BLOCK_DAYS}-day blocks. One stroke per cell per "
          f"{agg} h is about {dens:.1f} strokes km$^{{-2}}$ yr$^{{-1}}$ at {lat_mid:.0f}°N. CAPE × P is the R14 "
-         "parameterization of Romps et al. (2014), calibrated like the U-Net.")
+         "parameterization of Romps et al. (2014), calibrated like the U-Net."
+         + (" In (b), also " + ' and '.join({'Climatology': "climatology (the training-year mean of the same "
+            "calendar month in every cell, calibrated like the U-Net)", 'Persistence': "persistence (the observed "
+            "lightning of the previous window)"}.get(n, n) for n in base) + "." if base else ""))
 
 ITEM, make = 'F7', F7_intensity
 
