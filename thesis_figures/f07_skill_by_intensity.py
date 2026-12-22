@@ -92,7 +92,7 @@ def F7_intensity(D):
             res[(n, 'mean FSS')] = float(np.nanmean(s))
         ax.set_ylim(0, 1); ax.set_xlim(t.min(), t.max())
         ax.set_ylabel('Fractions Skill Score (FSS)'); ax.set_xlabel('Date')
-        ax.set_title(f'(a) FSS, 3 × 3 cells ({F7_SMOOTH_DAYS}-day running mean)')
+        ax.set_title(f'(a) FSS of each {agg}-h window, 3 × 3 cells ({F7_SMOOTH_DAYS}-day running mean)')
         span = (t.max() - t.min()).days
         ax.xaxis.set_major_locator(mdates.MonthLocator(interval=2 if span > 200 else 1))
         ax.xaxis.set_major_formatter(mdates.DateFormatter('%Y-%m-%d'))
@@ -117,9 +117,10 @@ def F7_intensity(D):
         bx.set_ylim(0, 1); bx.set_xlim(-0.6, len(F7_BINS) - 0.4)
         bx.yaxis.grid(True, ls='--', color='0.75', lw=0.8, zorder=0); bx.set_axisbelow(True)
         bx.set_ylabel('Modified Fractions Skill Score (MFSS)')
-        bx.set_xlabel('Lightning stroke density bin (strokes km$^{-2}$ yr$^{-1}$)' if F7_UNITS == 'density'
+        bx.set_xlabel(f'Lightning stroke density in a cell in one {agg}-h window, as a yearly rate '
+                      '(strokes km$^{-2}$ yr$^{-1}$)' if F7_UNITS == 'density'
                       else f'Lightning intensity bin (strokes per cell per {agg} h)')
-        bx.set_title('(b) MFSS per lightning intensity bin')
+        bx.set_title(f'(b) MFSS per lightning intensity bin ({agg}-h windows)')
         h, l = bx.get_legend_handles_labels()                # one legend for both panels, above them
         ax.legend(h, l, loc='lower center', bbox_to_anchor=(0.5, 1.15), ncol=len(l), frameon=False,
                   handlelength=1.6, columnspacing=1.8, borderaxespad=0)
