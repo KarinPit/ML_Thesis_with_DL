@@ -29,6 +29,7 @@ MODULES = {
     'F16': 'f16_roc_pr',
     'F17': 'f17_ildn_skill',
     'F18': 'f18_ildn_map',
+    'F19': 'f19_ildn_cases',
     'T1': 't1_data_sources',
     'T2': 't2_model_training',
     'T3': 't3_scores',
