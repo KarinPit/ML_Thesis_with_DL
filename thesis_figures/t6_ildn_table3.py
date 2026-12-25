@@ -1,6 +1,7 @@
 """
 Table 6: the scores of Table 3, on the ILDN test — ILDN is the truth, in the box around Israel (ILDN_BOX), on the
-test windows (Jan–Jun 2024; ILDN data end in June 2024) that every model covers.
+test year (ILDN_SPLIT in common.py: 2023, a full year no model trained on) that every
+model covers.
 
 Rows: the U-Net (learned WWLLN), the U-Net trained on ILDN only, the U-Net fine-tuned on ILDN, CAPE × P,
 persistence and climatology (each if present). The models and baselines are exactly those of Figure 17
@@ -15,7 +16,7 @@ if __package__ in (None, ''):          # also works as: python thesis_figures/t6
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from thesis_figures.common import *    # noqa: F401,F403  settings, data loading, helpers
 import thesis_figures.common as C      # run-time settings: C.MONTHS, C.VAL_MODE, C.OUT_DIR
-from thesis_figures.f17_ildn_skill import ildn_estimates, F17_CLIM_YEARS
+from thesis_figures.f17_ildn_skill import ildn_estimates
 
 T6_TITLE = ('Table 6', 'Scores Against the Israeli Lightning Detection Network (ILDN) on the Test Period')
 T6_MODELS = ['U-Net', 'U-Net, trained on ILDN', 'U-Net, fine-tuned on ILDN', 'CAPE × P', 'Persistence',
@@ -47,19 +48,16 @@ def T6_ildn(D):
     columns = ['Model', 'FSS\n[95% CI]', 'Pooled FSS\n[95% CI]', 'POD', 'FAR', 'F1', 'Frequency\nbias',
                'Mean\nratio']
     per = r['period_common'] if 'common' in r['scores'] else r['period']
-    per = '; '.join(p for p in per.split('; ') if int(p[-4:]) in E['c']['te_years'])
-    fit_years = sorted(set(times[E['fit']].year))
+    per = '; '.join(p for p in per.split('; ') if int(p[-4:]) in ildn_test_years(E['c']))
+    yrs = lambda ys: ', '.join(map(str, ys))
     note = (f"Truth: ILDN ground strokes in the box {ILDN_BOX[0]:g}–{ILDN_BOX[1]:g}°N, {ILDN_BOX[2]:g}–"
             f"{ILDN_BOX[3]:g}°E; test period {per}: {len(obs)} windows of {D.agg} h; an event is ≥ {THR:g} stroke "
             "per 0.25° cell. Scores as in Table 3. The U-Net trained on WWLLN learned WWLLN (2013–2020); the U-Net "
-            "trained on ILDN has the same inputs and settings but learned only ILDN (2017–2020); the U-Net "
-            "fine-tuned on ILDN started from the U-Net trained on WWLLN and was trained further on ILDN "
-            "(2017–2020). "
-            + (f"The U-Net trained on WWLLN, CAPE × P and climatology are calibrated to ILDN by quantile mapping "
-               f"on {', '.join(map(str, fit_years))}, the two ILDN runs in the same way on 2022–2023. "
-               if E['cal'] else "No calibration. ")
-            + (f"Climatology: the ILDN mean of the same calendar month in every cell, "
-               f"{min(E['clim_years'])}–{max(E['clim_years'])}; " if E['clim_years'] else '')
+            "trained on ILDN has the same inputs and settings but learned only ILDN "
+            f"({yrs(E['ildn_train'])}); the U-Net fine-tuned on ILDN started from the U-Net trained on WWLLN and "
+            f"was trained further on the same ILDN data. " + E['cal_txt']
+            + (f"Climatology: the ILDN mean of the same calendar month in every cell, {yrs(E['clim_years'])}; "
+               if E['clim_years'] else '')
             + "persistence: ILDN lightning of the previous window. Brackets: 95 % intervals from resampling "
             f"{BLOCK_DAYS}-day blocks.")
     print(f"\n  Table 6 — against ILDN, {per}, {len(obs)} windows:", flush=True)

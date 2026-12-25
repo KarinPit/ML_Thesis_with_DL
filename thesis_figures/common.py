@@ -101,8 +101,20 @@ ILDN_GLOB    = 'ildn_on_era5_grid_*.nc'  # ILDN ground strokes, hourly on the 0.
 # more runs compared with ILDN (F12, T5): {name: predictions file}; {base} and {season} come from --pred, e.g.
 # unet_12h_poisson_inoursburqir + _ildnft + _ALL_predictions.nc = the model fine-tuned on ILDN
 # (train_unet.py --target ildn --finetune). Missing files are left out.
-ILDN_EXTRA_RUNS = {'U-Net, trained on ILDN': '{base}_ildn_{season}_predictions.nc',        # --target ildn
-                   'U-Net, fine-tuned on ILDN': '{base}_ildnft_{season}_predictions.nc'}  # --target ildn --finetune
+# ILDN runs: (validation year, test year), as in train_unet.py --ildn-split 2019 2023 (2023: a full year the WWLLN
+# models never saw). None: the older runs (validation 2022–2023, test Jan–Jun 2024)
+ILDN_SPLIT = (2019, 2023)
+ILDN_EXTRA_RUNS = {'U-Net, trained on ILDN': '{base}_ildn{split}_{season}_predictions.nc',      # --target ildn
+                   'U-Net, fine-tuned on ILDN': '{base}_ildnft{split}_{season}_predictions.nc'}  # … --finetune
+
+
+def ildn_split_tag():
+    return f'_v{ILDN_SPLIT[0]}t{ILDN_SPLIT[1]}' if ILDN_SPLIT else ''
+
+
+def ildn_test_years(c):
+    """the years the ILDN comparison is scored on"""
+    return [ILDN_SPLIT[1]] if ILDN_SPLIT else list(c['te_years'])
 LAND_LSM     = 0.5                       # land: lsm ≥ 0.5, sea: lsm < 0.5
 
 # Okabe–Ito colours; one per model in every figure
@@ -1169,8 +1181,11 @@ def _ildn(D):
     I = crop(I_full)
     _m = re.match(r'(.+)_(OND|ALL|M\d+)_predictions\.nc$', os.path.basename(D.pred_path or ''))
     fields_cal = {}                                  # the extra runs' own calibrated predictions (pred_count)
+    base_cal = {}                                    # the baselines train_unet.py calibrated like those runs
+    run_attrs = {}
     for name, pat in (ILDN_EXTRA_RUNS.items() if _m else []):
-        path = os.path.join(os.path.dirname(D.pred_path), pat.format(base=_m.group(1), season=_m.group(2)))
+        path = os.path.join(os.path.dirname(D.pred_path),
+                            pat.format(base=_m.group(1), season=_m.group(2), split=ildn_split_tag()))
         if not os.path.exists(path):
             print(f"  ILDN: {os.path.basename(path)} not found — '{name}' left out", flush=True)
             continue
@@ -1192,6 +1207,12 @@ def _ildn(D):
             v = 'pred_count_raw' if 'pred_count_raw' in x else 'pred_count'     # expected strokes, as the U-Net
             a = (x[v].reindex(time=pr.time.values).reindex(lat=lats, lon=lons, method='nearest', tolerance=0.01)
                  .transpose('time', 'lat', 'lon').values.astype('float32'))
+            run_attrs[name] = dict(x.attrs)
+            for bn, vn in (('U-Net', 'base_wwlln_unet'), ('CAPE × P', 'base_cape_p')):
+                if vn in x and bn not in base_cal:
+                    base_cal[bn] = crop(x[vn].reindex(time=pr.time.values)
+                                        .reindex(lat=lats, lon=lons, method='nearest', tolerance=0.01)
+                                        .transpose('time', 'lat', 'lon').values.astype('float32'))
             if 'pred_count' in x:                    # calibrated in train_unet.py (ILDN: on ILDN_VAL_YEARS)
                 fields_cal[name] = crop(x['pred_count'].reindex(time=pr.time.values)
                                         .reindex(lat=lats, lon=lons, method='nearest', tolerance=0.01)
@@ -1238,7 +1259,8 @@ def _ildn(D):
     _cy = sorted(set(times[_cm].year))
     _cper = '; '.join(f"{months_label(sorted({m for (yy, m) in covered if yy == y and m in set(times[_cm & (times.year == y)].month)}))} {y}"
                       for y in _cy)
-    D._cache['ildn'] = {'I': I, 'fields': fields, 'fields_cal': fields_cal, 'times': times, 'years': years,
+    D._cache['ildn'] = {'I': I, 'fields': fields, 'fields_cal': fields_cal, 'base_cal': base_cal,
+                        'run_attrs': run_attrs, 'times': times, 'years': years,
                         'scores': res, 'bi': bi, 'bj': bj,
                         'common': _cm, 'period_common': _cper,
                         'blat': lats[bi], 'blon': lons[bj], 'il_hourly': pd.concat(hourly), 'period': period}

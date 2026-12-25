@@ -83,8 +83,9 @@ def F12_ildn(D):
          "although the networks detect different shares of the strokes; r: Spearman correlation with the ILDN map. "
          f"({'abcdefgh'[len(maps)]}) Strokes in the box per window (log scale); r: Spearman correlation with ILDN. "
          "ILDN: ground strokes; the models as expected strokes before calibration. The U-Net learned WWLLN; the "
-         "fine-tuned U-Net started from it and was trained further on ILDN (2017–2020, validated on 2022–2023). "
-         "ILDN detects best near its sensors in Israel, so its map is weighted toward the land and the coast.")
+         "fine-tuned U-Net started from it and was trained further on ILDN"
+         + (f" (validation year {ILDN_SPLIT[0]}). " if ILDN_SPLIT else " (2017–2020, validated on 2022–2023). ")
+         + "ILDN detects best near its sensors in Israel, so its map is weighted toward the land and the coast.")
 
 ITEM, make = 'F12', F12_ildn
 

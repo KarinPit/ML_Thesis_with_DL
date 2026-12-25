@@ -30,9 +30,11 @@ F17_MODELS = [('Climatology', '#8C8C8C'), ('Persistence', '#EE8636'), ('CAPE × 
                                                                              # left out if absent
 F17_REFERENCE = None                   # ('WWLLN', '#000000') adds WWLLN itself, as a reference
 F17_CALIBRATE = 'ildn'                 # 'ildn' (see above) or 'none' (expected strokes, as the models give them)
-F17_FIT_YEARS = [2022, 2023]           # ILDN validation years (ILDN_VAL_YEARS in train_unet.py); those with data
+F17_FIT_YEARS = [2022, 2023]           # older ILDN runs only (ILDN_SPLIT = None): where the U-Net, CAPE × P and the
+                                       # climatology are calibrated. With ILDN_SPLIT they are calibrated in
+                                       # train_unet.py on its validation year, exactly like the ILDN runs
 F17_MIN_FIT = 100                      # fewer windows than this to fit on → no calibration, with a warning
-F17_CLIM_YEARS = [2017, 2018, 2019, 2020]   # ILDN climatology: the ILDN training years of the ILDN runs
+F17_CLIM_YEARS = 'train'               # ILDN climatology: 'train' = the training years of the ILDN runs, or a list
 F17_SMOOTH_DAYS = 15                   # running mean of panel (a), in days
 F17_MIN_SCORED = 1                     # (a): windows with a score needed in the 15 days to draw the line (in the
                                        # small box many windows have no lightning in ILDN or the model: no FSS)
@@ -40,12 +42,12 @@ F17_BINS = F7_BINS                     # strokes km⁻² yr⁻¹, as Figure 7
 F17_SIZE = (W2, 6.0)
 
 
-def _ildn_climatology(D, blat, blon):
-    """mean ILDN strokes per window in every cell of the box, per calendar month, over F17_CLIM_YEARS"""
+def _ildn_windows(D, years, blat, blon):
+    """ILDN strokes per window in the box, complete windows of these years only: (times, array)"""
     files = {int(re.search(r'_(\d{4})\.nc$', f).group(1)): f
              for f in sorted(glob.glob(os.path.join(D.data_dir, ILDN_GLOB)))}
-    parts, used = [], []
-    for y in F17_CLIM_YEARS:
+    parts = []
+    for y in years:
         if y not in files:
             continue
         with xr.open_dataset(files[y]) as f:
@@ -56,13 +58,30 @@ def _ildn_climatology(D, blat, blon):
              .reindex(lat=blat, lon=blon, method='nearest', tolerance=0.01).transpose('time', 'lat', 'lon'))
         ok = np.isfinite(w.values).all(axis=(1, 2))
         if ok.any():
-            parts.append(w.isel(time=np.where(ok)[0])); used.append(y)
+            parts.append(w.isel(time=np.where(ok)[0]))
     if not parts:
-        return None, []
+        return pd.DatetimeIndex([]), np.zeros((0, len(blat), len(blon)), 'float32')
     w = xr.concat(parts, dim='time')
-    mon = pd.DatetimeIndex(w.time.values).month
-    allm = w.values.mean(0)
-    return {m: (w.values[mon == m].mean(0) if (mon == m).any() else allm) for m in range(1, 13)}, used
+    return pd.DatetimeIndex(w.time.values), w.values.astype('float32')
+
+
+def _ildn_train_years(r):
+    """training years of the ILDN runs (from their predictions files)"""
+    for a in r.get('run_attrs', {}).values():
+        try:
+            return [int(y) for y in json.loads(a.get('train_years', '[]'))]
+        except Exception:
+            pass
+    return [2017, 2018, 2019, 2020]                          # the older ILDN runs
+
+
+def _ildn_climatology(D, blat, blon, years):
+    """mean ILDN strokes per window in every cell of the box, per calendar month, over these years"""
+    t, w = _ildn_windows(D, years, blat, blon)
+    if not len(t):
+        return None, []
+    allm = w.mean(0)
+    return {m: (w[t.month == m].mean(0) if (t.month == m).any() else allm) for m in range(1, 13)}, sorted(set(t.year))
 
 
 def ildn_estimates(D):
@@ -72,24 +91,46 @@ def ildn_estimates(D):
         return D._cache['ildn_est']
     c, r = D.core(), _ildn(D)
     times, I, F = r['times'], r['I'], r['fields']
-    te = np.isin(times.year, c['te_years'])
+    te = np.isin(times.year, ildn_test_years(c))
     sel = te & r['common']                                   # test windows every model covers
     if sel.sum() < 3:
-        raise Missing('test windows with ILDN data')
-    fit = np.isin(times.year, F17_FIT_YEARS) & ~te           # ILDN validation windows
-    raw = {n: F[n] for n in ('U-Net', 'CAPE × P') if n in F}
-    if F17_REFERENCE:
-        raw[F17_REFERENCE[0]] = F[F17_REFERENCE[0]]
-    clim, clim_years = _ildn_climatology(D, r['blat'], r['blon'])
-    if clim is not None:
-        raw['Climatology'] = np.stack([clim[m] for m in times.month]).astype('float32')
+        raise Missing(f'test windows with ILDN data in {ildn_test_years(c)}')
+    ildn_train = _ildn_train_years(r)
+    clim, clim_years = _ildn_climatology(D, r['blat'], r['blon'],
+                                         ildn_train if F17_CLIM_YEARS == 'train' else F17_CLIM_YEARS)
+    if clim is None:
+        print(f"  F17: no ILDN data for the climatology — left out", flush=True)
+    clim_te = None if clim is None else np.stack([clim[m] for m in times[sel].month]).astype('float32')
+    base = r.get('base_cal', {})
+    same = bool(F17_CALIBRATE == 'ildn' and ILDN_SPLIT and 'U-Net' in base)
+    est = {}
+    if same:        # the U-Net and CAPE × P as calibrated in train_unet.py on the validation year, like the ILDN runs
+        fit_years, cal = [ILDN_SPLIT[0]], True
+        est.update({n: base[n][sel] for n in ('U-Net', 'CAPE × P') if n in base})
+        if clim is not None:
+            tv, iv = _ildn_windows(D, fit_years, r['blat'], r['blon'])
+            if len(tv) >= F17_MIN_FIT:
+                est['Climatology'] = calibrate(np.stack([clim[m] for m in tv.month]), iv, clim_te).astype('float32')
+            else:
+                print(f"  F17: only {len(tv)} ILDN windows in {fit_years} — climatology not calibrated", flush=True)
+                est['Climatology'] = clim_te
     else:
-        print(f"  F17: no ILDN data in {F17_CLIM_YEARS} — no climatology", flush=True)
-    cal = F17_CALIBRATE == 'ildn' and fit.sum() >= F17_MIN_FIT
-    if F17_CALIBRATE == 'ildn' and not cal:
-        print(f"  F17: WARNING — only {int(fit.sum())} ILDN windows in {F17_FIT_YEARS} with predictions "
-              f"(needs {F17_MIN_FIT}; the 2023 predictions are in …_predictions_extra.nc): no calibration", flush=True)
-    est = {n: (calibrate(v[fit], I[fit], v[sel]) if cal else v[sel]).astype('float32') for n, v in raw.items()}
+        if ILDN_SPLIT and F17_CALIBRATE == 'ildn':
+            print(f"  F17: the ILDN runs {ildn_split_tag()} (with the calibrated baselines) were not found — "
+                  f"falling back to calibrating on {F17_FIT_YEARS}", flush=True)
+        fit = np.isin(times.year, F17_FIT_YEARS) & ~te       # ILDN validation windows
+        fit_years = sorted(set(times[fit].year))
+        cal = F17_CALIBRATE == 'ildn' and fit.sum() >= F17_MIN_FIT
+        if F17_CALIBRATE == 'ildn' and not cal:
+            print(f"  F17: WARNING — only {int(fit.sum())} ILDN windows in {F17_FIT_YEARS} with predictions "
+                  f"(needs {F17_MIN_FIT}): no calibration", flush=True)
+        raw = {n: F[n] for n in ('U-Net', 'CAPE × P') if n in F}
+        if clim is not None:
+            raw['Climatology'] = np.stack([clim[m] for m in times.month]).astype('float32')
+        est.update({n: (calibrate(v[fit], I[fit], v[sel]) if cal else v[sel]).astype('float32')
+                    for n, v in raw.items()})
+    if F17_REFERENCE:
+        est[F17_REFERENCE[0]] = F[F17_REFERENCE[0]][sel]   # as detected
     for n in ILDN_EXTRA_RUNS:                                # the ILDN runs, calibrated in train_unet.py
         if n in F:
             est[n] = (r['fields_cal'].get(n, F[n]) if cal else F[n])[sel]
@@ -105,16 +146,22 @@ def ildn_estimates(D):
     est['Persistence'] = np.nan_to_num(prev)
     obs, t = I[sel], times[sel]
     blocks = block_ids(t)
-    D._cache['ildn_est'] = dict(c=c, r=r, times=times, fit=fit, cal=cal, clim=clim, clim_years=clim_years,
+    yrs = lambda ys: ', '.join(map(str, ys))
+    cal_txt = (f"All models are calibrated to ILDN by quantile mapping on the validation year {yrs(fit_years)}, the "
+               "U-Nets and CAPE × P in training, exactly as the ILDN runs. " if same else
+               f"The U-Net trained on WWLLN, CAPE × P and the climatology are calibrated to ILDN by quantile mapping "
+               f"on {yrs(fit_years)}; the ILDN runs in the same way on their validation years. " if cal else
+               "All models as expected strokes, without calibration. ")
+    D._cache['ildn_est'] = dict(c=c, r=r, times=times, cal=cal, same=same, fit_years=fit_years, clim=clim,
+                                clim_years=clim_years, ildn_train=ildn_train, cal_txt=cal_txt,
                                 sel=sel, est=est, valid=valid, obs=obs, t=t, blocks=blocks)
     return D._cache['ildn_est']
 
 
 def F17_ildn_skill(D):
     E = ildn_estimates(D)
-    c, r, times, fit, cal, clim, clim_years, sel, est, valid, obs, t, blocks = (
-        E[k] for k in ('c', 'r', 'times', 'fit', 'cal', 'clim', 'clim_years', 'sel', 'est', 'valid', 'obs', 't',
-                       'blocks'))
+    c, r, times, cal, clim, clim_years, sel, est, valid, obs, t, blocks = (
+        E[k] for k in ('c', 'r', 'times', 'cal', 'clim', 'clim_years', 'sel', 'est', 'valid', 'obs', 't', 'blocks'))
     colours = dict(F17_MODELS + ([F17_REFERENCE] if F17_REFERENCE else []))
     order = [n for n, _ in F17_MODELS if n in est] + ([F17_REFERENCE[0]] if F17_REFERENCE else [])
     ii = np.where(np.isin(c['lats'], r['blat']))[0]; jj = np.where(np.isin(c['lons'], r['blon']))[0]
@@ -175,7 +222,7 @@ def F17_ildn_skill(D):
     # printed summary (for the text)
     per = r['period_common'] if 'common' in r['scores'] else r['period']
     print(f"\n  Figure 17 — against ILDN, {per}, {int(sel.sum())} windows"
-          + (f"; calibrated to ILDN on {sorted(set(times[fit].year))} ({int(fit.sum())} windows)" if cal else
+          + (f"; calibrated to ILDN on {E['fit_years']}" if cal else
              "; not calibrated") + (f"; ILDN climatology from {clim_years}" if clim is not None else ''), flush=True)
     for n in order:
         m_, lo_, hi_ = res[(n, 'mean FSS')]
@@ -191,8 +238,9 @@ def F17_ildn_skill(D):
                       **{f'{a} | {b}': v for (a, b), v in res.items()}}
     lat_mid = float(np.mean(r['blat']))
     dens = (365.25 * 24 / D.agg) / ((6371.0 * np.deg2rad(0.25)) ** 2 * np.cos(np.deg2rad(lat_mid)))
+    yrs = lambda ys: ', '.join(map(str, ys))
     base = {'Climatology': (f"climatology (the ILDN mean of the same calendar month in every cell, "
-                            f"{min(clim_years)}–{max(clim_years)})" if clim_years else 'climatology'),
+                            f"{yrs(clim_years)})" if clim_years else 'climatology'),
             'Persistence': 'persistence (ILDN lightning of the previous window)'}
     save(fig, 'F17_ildn_skill',
          f"Skill against the Israeli Lightning Detection Network (ILDN) in the box {ILDN_BOX[0]:g}–{ILDN_BOX[1]:g}°N, "
@@ -202,13 +250,11 @@ def F17_ildn_skill(D):
          f"bars are the mean over the windows and error bars 95 % intervals from resampling {BLOCK_DAYS}-day blocks. "
          f"One ILDN stroke per cell per {D.agg} h is about {dens:.1f} strokes km$^{{-2}}$ yr$^{{-1}}$ at "
          f"{lat_mid:.0f}°N. The U-Net learned WWLLN (2013–2020)"
-         + ("; the U-Net trained on ILDN has the same inputs and settings but learned only ILDN (2017–2020)"
-            if SCR in order else '')
+         + (f"; the U-Net trained on ILDN has the same inputs and settings but learned only ILDN "
+            f"({yrs(E['ildn_train'])})" if SCR in order else '')
          + ("; the fine-tuned U-Net started from the WWLLN U-Net and was trained further on ILDN"
             if FT in order else '') + ". "
-         + (f"CAPE × P, the U-Net and the climatology are calibrated to ILDN by quantile mapping on "
-            f"{', '.join(map(str, sorted(set(times[fit].year))))}; the ILDN runs were calibrated in the same way "
-            "on their validation years (2022–2023). " if cal else "All models as expected strokes, without calibration. ")
+         + E['cal_txt']
          + "Baselines: " + ' and '.join(base[n] for n in ('Climatology', 'Persistence') if n in order) + '.')
 
 ITEM, make = 'F17', F17_ildn_skill

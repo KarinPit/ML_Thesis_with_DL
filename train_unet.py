@@ -123,6 +123,9 @@ _ap.add_argument('--finetune-last', type=int, metavar='N',
 _ap.add_argument('--finetune', action='store_true',
                  help='FINETUNE: with --target ildn, start from the WWLLN model of the same inputs and seed')
 _ap.add_argument('--show-test', action='store_true', help='also print the test-year scores (only for the final model)')
+_ap.add_argument('--ildn-split', type=int, nargs=2, metavar=('VAL', 'TEST'),
+                 help='with --target ildn: one validation year and one test year, e.g. --ildn-split 2019 2023 '
+                      '(training: every other year with ILDN data); default ILDN_VAL_YEARS / ILDN_TEST_YEARS')
 _args, _ = _ap.parse_known_args()
 if _args.lags:
     N_LAGS = _args.lags
@@ -162,6 +165,8 @@ PREP_PATH  = f'{DATA_DIR}/jones_israel_{AGG_HOURS}h_{CACHE_SEASON}{INPUT_TAG}.nc
 # '' for the main run; e.g. '_lags3', '_lags3ctrl', '_train4y', '_seed14', '_lags3_seed14', '_inburq',
 # '_inoursburqir_ildnft' (ILDN target, fine-tuned)
 TARGET_TAG = '' if TARGET == 'wwlln' else (('_ildnft' + (f'last{FT_LAST}' if FT_LAST else '')) if FINETUNE else '_ildn')
+if TARGET == 'ildn' and _args.ildn_split:          # e.g. '_ildn_v2019t2023': validation 2019, test 2023
+    TARGET_TAG += f'_v{_args.ildn_split[0]}t{_args.ildn_split[1]}'
 _OTHER_TAG = ((f'_lags{N_LAGS}' if N_LAGS > 1 else '') + ('ctrl' if N_LAGS > 1 and LAG_CONTROL else '')
               + (f'_lead{LEAD}' if LEAD else '')
               + (f'_train{N_TRAIN_YEARS}y' if N_TRAIN_YEARS else '') + (f'_seed{SEED}' if SEED != 13 else '')
@@ -197,7 +202,11 @@ EXTRA_PRED_YEARS = [2023]
 # validation/test (2017–2020); validation: ILDN_VAL_YEARS; test: TEST_YEARS (2024, Jan–Jun), as for WWLLN.
 # Inputs are standardised with the WWLLN model's training years (2013–2020), so a fine-tuned model sees its
 # inputs exactly as it did when it learned WWLLN.
+# --ildn-split VAL TEST changes them, e.g. --ildn-split 2019 2023: validation 2019, test 2023 (a full year that the
+# WWLLN models never saw: it is in EXCLUDE_YEARS), training the rest (Jul–Dec 2017, 2018, Jan–Jun 2020,
+# Nov–Dec 2022, Jan–Jun 2024); the run names get '_v2019t2023'.
 ILDN_VAL_YEARS = [2022, 2023]
+ILDN_TEST_YEARS = [2024]
 ILDN_BOX       = (30.0, 34.5, 32.0, 36.5)      # lat_min, lat_max, lon_min, lon_max — as in ildn_eval.py
 ILDN_FMT       = f'{DATA_DIR}/ildn_on_era5_grid_{{year}}.nc'
 FT_LR          = 1e-4                          # learning rate for --finetune (10× smaller: adjust, don't relearn)
@@ -206,7 +215,9 @@ FT_LAST_LR     = 1e-3                          # learning rate for --finetune-la
 UNET_BLOCKS    = ['encoder0', 'encoder1', 'center', 'decoder1', 'decoder0', 'outputs']   # input → output
 WWLLN_NOT_TRAIN = VAL_YEARS + TEST_YEARS + EXCLUDE_YEARS   # years the WWLLN models do not train on
 if TARGET == 'ildn':
-    VAL_YEARS, EXCLUDE_YEARS, EXTRA_PRED_YEARS = ILDN_VAL_YEARS, [2025], []
+    if _args.ildn_split:
+        ILDN_VAL_YEARS, ILDN_TEST_YEARS = [_args.ildn_split[0]], [_args.ildn_split[1]]
+    VAL_YEARS, TEST_YEARS, EXCLUDE_YEARS, EXTRA_PRED_YEARS = ILDN_VAL_YEARS, ILDN_TEST_YEARS, [2025], []
 
 OUR_INPUTS   = ['precipitation', 'total_totals_index', 'ciwc500',
                 'total_column_cloud_ice_water', 'cape', 'k_index',
@@ -947,6 +958,19 @@ if MASKED and os.path.exists(BASE_CKPT_PATH) and os.path.exists(BASE_CKPT_PATH +
                                                         [to_counts(_bpred(test_X_tensor), obs_counts_test)]))
     else:
         print(f"  ({os.path.basename(BASE_CKPT_PATH)} has other inputs — no WWLLN-model comparison)")
+if MASKED and BASELINES:   # save the baselines' test predictions (calibrated like the model) for the thesis figures
+    _bnames = {'CAPE × P': 'base_cape_p', 'WWLLN model (no ILDN)': 'base_wwlln_unet'}
+    with xr.open_dataset(OUT_PATH) as _o:
+        _o = _o.load()
+    for _k, (_bv, _bt) in BASELINES.items():
+        if _k in _bnames:
+            _o[_bnames[_k]] = xr.DataArray(np.asarray(_bt, dtype='float32'), dims=dims,
+                                           coords={'time': _o.time, 'lat': _o.lat, 'lon': _o.lon},
+                                           attrs={'description': f'{_k}: predicted strokes per {AGG_HOURS} h, '
+                                                                 f'calibrated like the model ({calib_desc})'})
+    _o.to_netcdf(OUT_PATH + '.tmp')
+    os.replace(OUT_PATH + '.tmp', OUT_PATH)
+    print(f"  baselines {[k for k in BASELINES if k in _bnames]} added to {os.path.basename(OUT_PATH)}", flush=True)
 comparison_table(obs_val_np, {'U-Net': crop(pred_val), **{k: crop(v[0]) for k, v in BASELINES.items()}},
                  f"Validation {VAL_YEARS}" + (' — truth: ILDN in the box' if MASKED else ' — truth: WWLLN'))
 print(f"{'='*66}", flush=True)

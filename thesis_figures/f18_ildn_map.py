@@ -24,7 +24,7 @@ F18_TICK_STEP = 1                      # degrees between ticks
 def F18_ildn_map(D):
     c, r = D.core(), _ildn(D)
     times = r['times']
-    sel = np.isin(times.year, c['te_years']) & r['common']          # the test windows, as Figures 12 and 17
+    sel = np.isin(times.year, ildn_test_years(c)) & r['common']     # the test windows, as Figures 12 and 17
     if sel.sum() < 1:
         raise Missing('test windows with ILDN data')
     ii = np.where(np.isin(c['lats'], r['blat']))[0]; jj = np.where(np.isin(c['lons'], r['blon']))[0]
@@ -37,7 +37,7 @@ def F18_ildn_map(D):
     panels = [dict(field=dens[n], lats=r['blat'], lons=r['blon'], step=F18_TICK_STEP, coast=F1_COAST[1], lsm=lsm_b)
               for n in F18_PANELS]
     per = r['period_common'] if 'common' in r['scores'] else r['period']
-    per = '; '.join(p for p in per.split('; ') if int(p[-4:]) in c['te_years'])
+    per = '; '.join(p for p in per.split('; ') if int(p[-4:]) in ildn_test_years(c))
     tt = F18_TITLE.get(len(panels), '') if isinstance(F18_TITLE, dict) else F18_TITLE
     title = f"{tt} ({per})" if tt else ''
     allv = np.concatenate([d.ravel() for d in dens.values()])
