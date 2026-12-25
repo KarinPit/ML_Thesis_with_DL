@@ -65,7 +65,11 @@ def _ildn_climatology(D, blat, blon):
     return {m: (w.values[mon == m].mean(0) if (mon == m).any() else allm) for m in range(1, 13)}, used
 
 
-def F17_ildn_skill(D):
+def ildn_estimates(D):
+    """ILDN (obs) and every model on the ILDN test windows, calibrated as F17_CALIBRATE says — shared by
+    Figure 17 and Table 6"""
+    if 'ildn_est' in D._cache:
+        return D._cache['ildn_est']
     c, r = D.core(), _ildn(D)
     times, I, F = r['times'], r['I'], r['fields']
     te = np.isin(times.year, c['te_years'])
@@ -101,6 +105,16 @@ def F17_ildn_skill(D):
     est['Persistence'] = np.nan_to_num(prev)
     obs, t = I[sel], times[sel]
     blocks = block_ids(t)
+    D._cache['ildn_est'] = dict(c=c, r=r, times=times, fit=fit, cal=cal, clim=clim, clim_years=clim_years,
+                                sel=sel, est=est, valid=valid, obs=obs, t=t, blocks=blocks)
+    return D._cache['ildn_est']
+
+
+def F17_ildn_skill(D):
+    E = ildn_estimates(D)
+    c, r, times, fit, cal, clim, clim_years, sel, est, valid, obs, t, blocks = (
+        E[k] for k in ('c', 'r', 'times', 'fit', 'cal', 'clim', 'clim_years', 'sel', 'est', 'valid', 'obs', 't',
+                       'blocks'))
     colours = dict(F17_MODELS + ([F17_REFERENCE] if F17_REFERENCE else []))
     order = [n for n, _ in F17_MODELS if n in est] + ([F17_REFERENCE[0]] if F17_REFERENCE else [])
     ii = np.where(np.isin(c['lats'], r['blat']))[0]; jj = np.where(np.isin(c['lons'], r['blon']))[0]
