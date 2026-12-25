@@ -25,7 +25,7 @@ from sklearn.metrics import roc_curve, precision_recall_curve, roc_auc_score, av
 
 # ── settings for this figure ────────────────────────────────────────────────────────────────
 F16_MODELS = [('U-Net', '#519F3E'), ('CAPE × P', '#3B76B0'), ('Climatology', '#8C8C8C')]   # curves (RAW rates)
-F16_PERSISTENCE = '#EE8636'             # colour of the persistence point (None: leave it out)
+F16_PERSISTENCE = None                  # colour of a persistence point, e.g. '#EE8636' (None: leave it out)
 F16_POINTS = 2000                       # points per drawn curve (the scores use every cell)
 F16_FONTS = ['Times New Roman', 'Times', 'Liberation Serif', 'Nimbus Roman', 'STIXGeneral']
 
@@ -53,7 +53,9 @@ def F16_roc_pr(D):
         if name not in c['RAW']:
             print(f"    {name}: no expected strokes — left out", flush=True)
             continue
-        p = (1 - np.exp(-np.clip(c['RAW'][name][keep], 0, None))).ravel()
+        # the expected strokes λ themselves as the score: the same ranking as P(≥ 1 stroke) = 1 − exp(−λ), but
+        # 1 − exp(−λ) rounds to exactly 1 for large λ, which would tie the strongest cells and bend the curves
+        p = np.clip(c['RAW'][name][keep].astype('float64'), 0, None).ravel()
         fpr, tpr, _ = roc_curve(y, p)
         prec, rec, _ = precision_recall_curve(y, p)
         res[name] = {'roc_auc': float(roc_auc_score(y, p)), 'pr_auc': float(average_precision_score(y, p))}
@@ -91,7 +93,7 @@ def F16_roc_pr(D):
         bx.set_xlabel('Recall (POD)'); bx.set_ylabel('Precision (1 − FAR)')
         ax.set_title('(a) ROC curve', pad=4); bx.set_title('(b) Precision–recall curve', pad=4)
         ax.legend(loc='lower right', title='ROC-AUC', framealpha=0.9, title_fontsize=8)
-        bx.legend(loc='upper right', title='PR-AUC', framealpha=0.9, title_fontsize=8)
+        bx.legend(loc='lower left', bbox_to_anchor=(0.0, 0.13), title='PR-AUC', framealpha=0.9, title_fontsize=8)
         for a_ in (ax, bx):
             a_.set_aspect('equal')
             a_.grid(True, ls='--', color='0.88', lw=0.6, zorder=0); a_.set_axisbelow(True)
@@ -99,8 +101,9 @@ def F16_roc_pr(D):
     save(fig, 'F16_roc_pr',
          f"Ranking of lightning cells, cell by cell in every {D.agg}-h window of the test year"
          f"{'s' if len(te) > 1 else ''} {', '.join(map(str, te))} ({keep.sum()} windows; an event is ≥ {THR:g} stroke in "
-         f"a cell, {100 * rate:.1f} % of all cells). Scores: the probability of at least one stroke, 1 − exp(−λ), from "
-         "each model's expected number of strokes λ before calibration (quantile mapping does not change the ranking). "
+         f"a cell, {100 * rate:.1f} % of all cells). Score: each model's expected number of strokes before calibration, "
+         "which ranks the cells as the probability of at least one stroke does (quantile mapping does not change the "
+         "ranking either). "
          "(a) ROC curve: hit rate against false-alarm rate (false alarms divided by all cells without lightning); "
          "dashed: no skill. (b) Precision–recall curve; dotted: the event rate, the precision of a random guess. "
          "Areas under the curves in the legends: "
