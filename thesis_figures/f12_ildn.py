@@ -23,7 +23,7 @@ import matplotlib.dates as mdates
 F12_MAPS = ['ILDN', 'WWLLN', 'U-Net', 'U-Net, fine-tuned on ILDN', 'CAPE × P']   # if present
 F12_LINES = ['ILDN', 'WWLLN', 'U-Net', 'U-Net, fine-tuned on ILDN']              # (f), if present
 F12_TITLES = {'U-Net': 'U-Net', 'U-Net, fine-tuned on ILDN': 'Fine-tuned'}
-F12_COLOURS = {'ILDN': '#000000', 'WWLLN': '#8C8C8C', 'U-Net': '#519F3E', 'U-Net, fine-tuned on ILDN': '#C45A2A',
+F12_COLOURS = {'ILDN': '#000000', 'WWLLN': '#8C8C8C', 'U-Net': '#519F3E', 'U-Net, fine-tuned on ILDN': '#1B4D2A',
                'CAPE × P': '#3B76B0'}
 F12_CMAP = 'rainbow'                    # as Figure 1
 F12_FONTS = ['Times New Roman', 'Times', 'Liberation Serif', 'Nimbus Roman', 'STIXGeneral']

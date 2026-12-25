@@ -1,0 +1,195 @@
+"""
+Figure 17: skill against the Israeli network (ILDN) through the test period and by lightning intensity —
+Figure 7 (Figure 2 in the thesis) again, with ILDN as the truth, in the box around Israel (ILDN_BOX)
+
+(a) FSS (3 × 3 cells, ≥ 1 stroke) of every 12-h window, as a running mean.
+(b) Modified FSS (MFSS) per intensity bin: an event is a cell whose stroke density falls inside the bin, in both
+    ILDN and the model; bars are the mean over windows, error bars 95 % block-bootstrap intervals.
+Models: climatology and persistence (both from ILDN), CAPE × P, the U-Net (learned WWLLN) and the U-Net fine-tuned on
+ILDN (if that run exists: ILDN_EXTRA_RUNS in common.py). Windows: the test windows every model covers.
+Calibration (F17_CALIBRATE = 'ildn'): ILDN detects a different share of the strokes than WWLLN, so the WWLLN-scaled
+estimates are quantile-mapped to ILDN on the ILDN validation windows (F17_FIT_YEARS), as train_unet.py does for the
+fine-tuned run (whose own calibrated predictions are used).
+
+Run just this item (on EC2, from the repo folder):
+    python -m thesis_figures.f17_ildn_skill --pred unet_12h_poisson_inoursburqir_ALL_predictions.nc
+"""
+import os, sys
+if __package__ in (None, ''):          # also works as: python thesis_figures/f17_ildn_skill.py
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from thesis_figures.common import *    # noqa: F401,F403  settings, data loading, helpers
+import thesis_figures.common as C      # run-time settings: C.MONTHS, C.VAL_MODE, C.OUT_DIR
+from thesis_figures.f07_skill_by_intensity import F7_BINS, _serif
+import matplotlib.dates as mdates
+
+# ── settings for this figure ────────────────────────────────────────────────────────────────
+FT = 'U-Net, fine-tuned on ILDN'
+F17_MODELS = [('Climatology', '#8C8C8C'), ('Persistence', '#EE8636'), ('CAPE × P', '#3B76B0'),
+              ('U-Net', '#519F3E'), (FT, '#1B4D2A')]           # (model, colour), in this order; left out if absent
+F17_REFERENCE = None                   # ('WWLLN', '#000000') adds WWLLN itself, as a reference
+F17_CALIBRATE = 'ildn'                 # 'ildn' (see above) or 'none' (expected strokes, as the models give them)
+F17_FIT_YEARS = [2022, 2023]           # ILDN validation years (ILDN_VAL_YEARS in train_unet.py); those with data
+F17_MIN_FIT = 100                      # fewer windows than this to fit on → no calibration, with a warning
+F17_CLIM_YEARS = [2017, 2018, 2019, 2020]   # ILDN climatology: the ILDN training years of the fine-tuned run
+F17_SMOOTH_DAYS = 15                   # running mean of panel (a), in days
+F17_MIN_SCORED = 1                     # (a): windows with a score needed in the 15 days to draw the line (in the
+                                       # small box many windows have no lightning in ILDN or the model: no FSS)
+F17_BINS = F7_BINS                     # strokes km⁻² yr⁻¹, as Figure 7
+F17_SIZE = (W2, 6.0)
+
+
+def _ildn_climatology(D, blat, blon):
+    """mean ILDN strokes per window in every cell of the box, per calendar month, over F17_CLIM_YEARS"""
+    files = {int(re.search(r'_(\d{4})\.nc$', f).group(1)): f
+             for f in sorted(glob.glob(os.path.join(D.data_dir, ILDN_GLOB)))}
+    parts, used = [], []
+    for y in F17_CLIM_YEARS:
+        if y not in files:
+            continue
+        with xr.open_dataset(files[y]) as f:
+            cnt = f['lightning_count'].astype('float32').load()
+            av = f['data_available'].astype('float32').load()
+        rs = f'{D.agg}h'
+        w = (cnt.resample(time=rs).sum().where(av.resample(time=rs).sum() == D.agg)
+             .reindex(lat=blat, lon=blon, method='nearest', tolerance=0.01).transpose('time', 'lat', 'lon'))
+        ok = np.isfinite(w.values).all(axis=(1, 2))
+        if ok.any():
+            parts.append(w.isel(time=np.where(ok)[0])); used.append(y)
+    if not parts:
+        return None, []
+    w = xr.concat(parts, dim='time')
+    mon = pd.DatetimeIndex(w.time.values).month
+    allm = w.values.mean(0)
+    return {m: (w.values[mon == m].mean(0) if (mon == m).any() else allm) for m in range(1, 13)}, used
+
+
+def F17_ildn_skill(D):
+    c, r = D.core(), _ildn(D)
+    times, I, F = r['times'], r['I'], r['fields']
+    te = np.isin(times.year, c['te_years'])
+    sel = te & r['common']                                   # test windows every model covers
+    if sel.sum() < 3:
+        raise Missing('test windows with ILDN data')
+    fit = np.isin(times.year, F17_FIT_YEARS) & ~te           # ILDN validation windows
+    raw = {n: F[n] for n in ('U-Net', 'CAPE × P') if n in F}
+    if F17_REFERENCE:
+        raw[F17_REFERENCE[0]] = F[F17_REFERENCE[0]]
+    clim, clim_years = _ildn_climatology(D, r['blat'], r['blon'])
+    if clim is not None:
+        raw['Climatology'] = np.stack([clim[m] for m in times.month]).astype('float32')
+    else:
+        print(f"  F17: no ILDN data in {F17_CLIM_YEARS} — no climatology", flush=True)
+    cal = F17_CALIBRATE == 'ildn' and fit.sum() >= F17_MIN_FIT
+    if F17_CALIBRATE == 'ildn' and not cal:
+        print(f"  F17: WARNING — only {int(fit.sum())} ILDN windows in {F17_FIT_YEARS} with predictions "
+              f"(needs {F17_MIN_FIT}; the 2023 predictions are in …_predictions_extra.nc): no calibration", flush=True)
+    est = {n: (calibrate(v[fit], I[fit], v[sel]) if cal else v[sel]).astype('float32') for n, v in raw.items()}
+    if FT in F:
+        est[FT] = (r['fields_cal'].get(FT, F[FT]) if cal else F[FT])[sel]
+    # persistence: ILDN of the previous window
+    row = {t: k for k, t in enumerate(times)}
+    step = pd.Timedelta(hours=D.agg)
+    prev = np.full((int(sel.sum()),) + I.shape[1:], np.nan, 'float32')
+    for j, t in enumerate(times[sel]):
+        k = row.get(t - step)
+        if k is not None:
+            prev[j] = I[k]
+    valid = {'Persistence': np.isfinite(prev).all(axis=(1, 2))}
+    est['Persistence'] = np.nan_to_num(prev)
+    obs, t = I[sel], times[sel]
+    blocks = block_ids(t)
+    colours = dict(F17_MODELS + ([F17_REFERENCE] if F17_REFERENCE else []))
+    order = [n for n, _ in F17_MODELS if n in est] + ([F17_REFERENCE[0]] if F17_REFERENCE else [])
+    ii = np.where(np.isin(c['lats'], r['blat']))[0]; jj = np.where(np.isin(c['lons'], r['blon']))[0]
+    area = c['area'][np.ix_(ii, jj)]
+    conv = lambda m: m * (365.25 * 24 / D.agg) / area          # strokes per window → strokes km⁻² yr⁻¹
+    num = lambda v: f"{v:,.0f}" if float(v).is_integer() else f"{v:g}"
+    labels = [f"{num(lo)}–{num(hi)}" if np.isfinite(hi) else f"≥ {num(lo)}" for lo, hi in F17_BINS]
+    res, series = {}, {}
+    serif = _serif()
+    rc = {'font.family': serif, 'mathtext.fontset': 'stix', 'font.size': 9, 'axes.titlesize': 10,
+          'axes.labelsize': 9, 'xtick.labelsize': 8.5, 'ytick.labelsize': 8.5, 'legend.fontsize': 8.5}
+    with plt.rc_context(rc):
+        fig, (ax, bx) = plt.subplots(2, 1, figsize=F17_SIZE, gridspec_kw={'height_ratios': [1, 1.1], 'hspace': 0.75})
+        # (a) FSS through the test period, running mean on a regular 12-h time axis (gaps stay empty)
+        full = pd.date_range(t.min(), t.max(), freq=f'{D.agg}h')
+        win = max(int(round(F17_SMOOTH_DAYS * 24 / D.agg)), 1)
+        for n in order:
+            s = fss_series(obs, est[n], valid=valid.get(n))
+            series[n] = s
+            sm = (pd.Series(s, index=t).reindex(full)
+                  .rolling(win, min_periods=F17_MIN_SCORED, center=True).mean())
+            sm[~full.isin(t)] = np.nan
+            ax.plot(full, sm, color=colours[n], lw=1.2 if n in ('Climatology', 'Persistence') else 1.6, label=n)
+            res[(n, 'mean FSS')] = [float(x) for x in mean_ci(s, blocks)]
+        ax.set_ylim(0, 1); ax.set_xlim(t.min(), t.max())
+        ax.set_ylabel('Fractions Skill Score (FSS)'); ax.set_xlabel('Date')
+        ax.set_title(f'(a) FSS of each {D.agg}-h window against ILDN, 3 × 3 cells ({F17_SMOOTH_DAYS}-day running mean)')
+        span = (t.max() - t.min()).days
+        ax.xaxis.set_major_locator(mdates.MonthLocator(interval=2 if span > 200 else 1))
+        ax.xaxis.set_major_formatter(mdates.DateFormatter('%Y-%m-%d'))
+        plt.setp(ax.get_xticklabels(), rotation=40, ha='right', rotation_mode='anchor')
+        # (b) MFSS per intensity bin
+        width = 0.8 / len(order)
+        labelled = set()
+        for k, n in enumerate(order):
+            for j, (lo, hi) in enumerate(F17_BINS):
+                s = fss_series(conv(obs), conv(est[n]), thr=lo, hi=hi if np.isfinite(hi) else None, valid=valid.get(n))
+                mu, l, h = mean_ci(s, blocks)
+                res[(n, f'bin {lo:g}–{hi:g}')] = [float(mu), float(l), float(h)]
+                if not np.isfinite(mu):
+                    continue
+                bx.bar(j + (k - (len(order) - 1) / 2) * width, mu, width, color=colours[n], zorder=2,
+                       label=None if n in labelled else n,
+                       yerr=[[mu - l], [h - mu]] if np.isfinite(l) else None,
+                       error_kw={'lw': 1.4, 'capsize': 3, 'capthick': 1.4, 'ecolor': 'black', 'zorder': 3})
+                labelled.add(n)
+        bx.set_xticks(range(len(F17_BINS))); bx.set_xticklabels(labels)
+        bx.set_ylim(0, 1); bx.set_xlim(-0.6, len(F17_BINS) - 0.4)
+        bx.yaxis.grid(True, ls='--', color='0.75', lw=0.8, zorder=0); bx.set_axisbelow(True)
+        bx.set_ylabel('Modified Fractions Skill Score (MFSS)')
+        bx.set_xlabel(f'ILDN lightning stroke density in a cell in one {D.agg}-h window, as a yearly rate '
+                      '(strokes km$^{-2}$ yr$^{-1}$)')
+        bx.set_title(f'(b) MFSS per lightning intensity bin against ILDN ({D.agg}-h windows)')
+        h_, l_ = bx.get_legend_handles_labels()
+        ax.legend(h_, l_, loc='lower center', bbox_to_anchor=(0.5, 1.15), ncol=len(l_), frameon=False,
+                  handlelength=1.6, columnspacing=1.4, borderaxespad=0)
+    # printed summary (for the text)
+    per = r['period_common'] if 'common' in r['scores'] else r['period']
+    print(f"\n  Figure 17 — against ILDN, {per}, {int(sel.sum())} windows"
+          + (f"; calibrated to ILDN on {sorted(set(times[fit].year))} ({int(fit.sum())} windows)" if cal else
+             "; not calibrated") + (f"; ILDN climatology from {clim_years}" if clim is not None else ''), flush=True)
+    for n in order:
+        m_, lo_, hi_ = res[(n, 'mean FSS')]
+        bins = '  '.join(f"{res[(n, f'bin {lo:g}–{hi:g}')][0]:.2f}" for lo, hi in F17_BINS)
+        print(f"    {n:28s} FSS {m_:.2f} [{lo_:.2f}, {hi_:.2f}]   MFSS per bin: {bins}", flush=True)
+    if FT in series and 'U-Net' in series:
+        d = paired_ci(series[FT], series['U-Net'], blocks)
+        res[('fine-tuned − U-Net', 'FSS')] = [float(x) for x in d]
+        print(f"    fine-tuned − U-Net: FSS {d[0]:+.3f} [{d[1]:+.3f}, {d[2]:+.3f}]", flush=True)
+    NUMBERS['F17'] = {'period': per, 'windows': int(sel.sum()), 'calibrated': bool(cal),
+                      **{f'{a} | {b}': v for (a, b), v in res.items()}}
+    lat_mid = float(np.mean(r['blat']))
+    dens = (365.25 * 24 / D.agg) / ((6371.0 * np.deg2rad(0.25)) ** 2 * np.cos(np.deg2rad(lat_mid)))
+    base = {'Climatology': (f"climatology (the ILDN mean of the same calendar month in every cell, "
+                            f"{min(clim_years)}–{max(clim_years)})" if clim_years else 'climatology'),
+            'Persistence': 'persistence (ILDN lightning of the previous window)'}
+    save(fig, 'F17_ildn_skill',
+         f"Skill against the Israeli Lightning Detection Network (ILDN) in the box {ILDN_BOX[0]:g}–{ILDN_BOX[1]:g}°N, "
+         f"{ILDN_BOX[2]:g}–{ILDN_BOX[3]:g}°E, {per} ({int(sel.sum())} windows of {D.agg} h). "
+         f"(a) Fractions skill score (FSS; 3 × 3 cells, event ≥ {THR:g} stroke) of every window, as a "
+         f"{F17_SMOOTH_DAYS}-day running mean. (b) Modified FSS (MFSS) per lightning-intensity bin, as in Figure 7; "
+         f"bars are the mean over the windows and error bars 95 % intervals from resampling {BLOCK_DAYS}-day blocks. "
+         f"One ILDN stroke per cell per {D.agg} h is about {dens:.1f} strokes km$^{{-2}}$ yr$^{{-1}}$ at "
+         f"{lat_mid:.0f}°N. The U-Net learned WWLLN; the fine-tuned U-Net started from it and was trained further "
+         "on ILDN. "
+         + (f"CAPE × P, the U-Net and the climatology are calibrated to ILDN by quantile mapping on "
+            f"{', '.join(map(str, sorted(set(times[fit].year))))}; the fine-tuned U-Net was calibrated in the same way "
+            "on its validation years. " if cal else "All models as expected strokes, without calibration. ")
+         + "Baselines: " + ' and '.join(base[n] for n in ('Climatology', 'Persistence') if n in order) + '.')
+
+ITEM, make = 'F17', F17_ildn_skill
+
+if __name__ == '__main__':
+    from thesis_figures.__main__ import main
+    main(only=[ITEM])

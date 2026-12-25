@@ -1167,6 +1167,7 @@ def _ildn(D):
     fields['Climatology'] = crop(np.stack([c['clim_by_month'][m] for m in mon[ii]]))
     I = crop(I_full)
     _m = re.match(r'(.+)_(OND|ALL|M\d+)_predictions\.nc$', os.path.basename(D.pred_path or ''))
+    fields_cal = {}                                  # the extra runs' own calibrated predictions (pred_count)
     for name, pat in (ILDN_EXTRA_RUNS.items() if _m else []):
         path = os.path.join(os.path.dirname(D.pred_path), pat.format(base=_m.group(1), season=_m.group(2)))
         if not os.path.exists(path):
@@ -1190,6 +1191,10 @@ def _ildn(D):
             v = 'pred_count_raw' if 'pred_count_raw' in x else 'pred_count'     # expected strokes, as the U-Net
             a = (x[v].reindex(time=pr.time.values).reindex(lat=lats, lon=lons, method='nearest', tolerance=0.01)
                  .transpose('time', 'lat', 'lon').values.astype('float32'))
+            if 'pred_count' in x:                    # calibrated in train_unet.py (ILDN: on ILDN_VAL_YEARS)
+                fields_cal[name] = crop(x['pred_count'].reindex(time=pr.time.values)
+                                        .reindex(lat=lats, lon=lons, method='nearest', tolerance=0.01)
+                                        .transpose('time', 'lat', 'lon').values.astype('float32'))
         fields[name] = crop(a)                       # NaN in the windows the run has no prediction for
         print(f"  ILDN: {name} from {os.path.basename(path)} "
               f"({int(np.isfinite(fields[name]).all(axis=(1, 2)).sum())} windows)", flush=True)
@@ -1232,7 +1237,8 @@ def _ildn(D):
     _cy = sorted(set(times[_cm].year))
     _cper = '; '.join(f"{months_label(sorted({m for (yy, m) in covered if yy == y and m in set(times[_cm & (times.year == y)].month)}))} {y}"
                       for y in _cy)
-    D._cache['ildn'] = {'I': I, 'fields': fields, 'times': times, 'years': years, 'scores': res,
+    D._cache['ildn'] = {'I': I, 'fields': fields, 'fields_cal': fields_cal, 'times': times, 'years': years,
+                        'scores': res, 'bi': bi, 'bj': bj,
                         'common': _cm, 'period_common': _cper,
                         'blat': lats[bi], 'blon': lons[bj], 'il_hourly': pd.concat(hourly), 'period': period}
     return D._cache['ildn']

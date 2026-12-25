@@ -28,6 +28,8 @@ To change how a figure looks, edit its file below. Colours, sizes, fonts and the
     F14  f14_scores_bars.py                 Figure 14: FSS, pooled FSS and F1 of the U-Net and the baselines (bars)
     F15  f15_seeds.py                       Figure 15: FSS of the U-Net over several random seeds
     F16  f16_roc_pr.py                      Figure 16: ROC and precision–recall curves
+    F17  f17_ildn_skill.py                  Figure 17: skill against ILDN through the test period and by intensity
+    F18  f18_ildn_map.py                    Figure 18: mean ILDN lightning density in the test period
     T1   t1_data_sources.py                 Table 1: data sources
     T2   t2_model_training.py               Table 2: model and training settings
     T3   t3_scores.py                       Table 3: scores on the test year
