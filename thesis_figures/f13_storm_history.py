@@ -6,11 +6,10 @@ Two experiments, each a set of extra training runs of the final model's settings
             nothing from the window whose lightning it predicts — how fast does the skill fall with older inputs?
   history   (train_unet.py --lags N):  the current window's inputs + those of the N − 1 windows before it —
             do earlier inputs add anything to the current ones?
-(a) FSS (3 × 3 cells) on the test year against hours: for the forecast, how old the inputs are; for the history,
-    how far back the extra inputs go. 0 h = the final model (current inputs only), common to both lines.
-(b) The change in FSS from the final model, window by window (paired), for one run (F13_SPLIT, default: inputs
-    12 h old only), by season and by lightning activity (the classes of Figure 10).
-Error bars: 95 % block-bootstrap intervals. Several seeds of one setting are averaged window by window.
+One panel: FSS (3 × 3 cells) on the test year against how old the inputs are (F13_SHOW = ['forecast']; add
+'history' for a second line). 0 h = the final model (inputs of the predicted window). The change from the final
+model, window by window, is printed and given in the caption. Error bars: 95 % block-bootstrap intervals.
+Several seeds of one setting are averaged window by window.
 
 Train the runs first (on EC2, from the repo folder, one after the other; the final model is not touched):
     python train_unet.py --inputs ours+burq+ir --lead 1      # only inputs from 12 h before
@@ -29,14 +28,12 @@ if __package__ in (None, ''):          # also works as: python thesis_figures/f1
 from thesis_figures.common import *    # noqa: F401,F403  settings, data loading, helpers
 import thesis_figures.common as C      # run-time settings: C.MONTHS, C.VAL_MODE, C.OUT_DIR
 from matplotlib import font_manager
-from thesis_figures.f10_case_studies import F10_CLASSES, _SEASON   # lightning classes and seasons as Figure 10
 
 # ── settings for this figure ────────────────────────────────────────────────────────────────
 F13_SCALE = 3                           # FSS neighbourhood (cells)
-F13_SHOW = ['forecast', 'history']      # which experiments to draw in (a), if their runs exist
+F13_SHOW = ['forecast']                 # which experiments to draw, if their runs exist; also 'history'
 F13_LABELS = {'forecast': 'Only inputs from that long before', 'history': 'Current inputs + that much past'}
 F13_COLOURS = {'forecast': '#C45A2A', 'history': '#519F3E'}
-F13_SPLIT = ('forecast', 1)             # (b): ('forecast', K) = --lead K, or ('history', N) = --lags N
 F13_FONTS = ['Times New Roman', 'Times', 'Liberation Serif', 'Nimbus Roman', 'STIXGeneral']
 
 
@@ -67,7 +64,7 @@ def _runs(D):
 
 def F13_storm_history(D):
     c = D.core()
-    runs = _runs(D)
+    runs = {k: v for k, v in _runs(D).items() if k[0] == 'final' or k[0] in F13_SHOW}   # only what is drawn
     if len(runs) < 2:
         raise Missing('runs with older inputs (train them first: python train_unet.py --inputs ours+burq+ir --lead 1, '
                       'then --lead 2 and --lead 3)')
@@ -96,91 +93,45 @@ def F13_storm_history(D):
     NUMBERS['F13'] = {f"{k[0]} {res[k]['hours']} h": {'fss': [float(x) for x in res[k]['fss']],
                                                      'change': [float(x) for x in res[k]['change']],
                                                      'seeds': res[k]['seeds']} for k in res}
-    # (b) one run split by season and by lightning class (classes: as Figure 10, over the test windows with lightning)
-    ks = F13_SPLIT if F13_SPLIT in res else next((k for k in [('forecast', 1), ('history', 2)] if k in res),
-                                                  next(k for k in res if k != ('final', 0)))
-    tot = obs.sum((1, 2))
-    f_u = fss_series(obs, c['M']['U-Net'])
-    has = (tot > 0) & np.isfinite(f_u)
-    mon = pd.DatetimeIndex(c['times']).month
-    cats = [(sn, np.array([_SEASON[m] == sn for m in mon])) for sn in ['DJF', 'MAM', 'JJA', 'SON']]
-    for key, lab, (p0, p1) in F10_CLASSES:
-        lo, hi = np.percentile(tot[has], [p0, p1])
-        cats.append((lab, has & (tot >= lo) & ((tot <= hi) if p1 >= 100 else (tot < hi))))
-    split = {}
-    what_b = (f'only inputs from {hours(ks)} h before' if ks[0] == 'forecast' else
-              f'current + {hours(ks)} h of past inputs')
-    print(f"    change from the final model with {what_b}, by season and lightning class:")
-    for lab, sel in cats:
-        m = sel & np.isfinite(s[ks]) & np.isfinite(base)
-        split[lab] = {'change': paired_ci(s[ks][m], base[m], blocks[m]), 'n': int(m.sum()),
-                      'fss_final': float(np.mean(base[m])) if m.any() else np.nan,
-                      'fss_run': float(np.mean(s[ks][m])) if m.any() else np.nan}
-        g = split[lab]['change']
-        print(f"      {lab:<9} {g[0]:+.3f} [{g[1]:+.3f}, {g[2]:+.3f}]   ({m.sum()} windows; FSS {split[lab]['fss_final']:.2f}"
-              f" → {split[lab]['fss_run']:.2f})", flush=True)
-    NUMBERS['F13']['split_run'] = what_b
-    NUMBERS['F13']['split'] = {k: {'change': [float(x) for x in v['change']], 'n': v['n'], 'fss_final': v['fss_final'],
-                                   'fss_run': v['fss_run']} for k, v in split.items()}
+    keys = [('final', 0)] + sorted((k for k in res if k[0] in F13_SHOW), key=lambda k: (k[0], k[1]))
+    if len(keys) < 2:
+        raise Missing(f"runs of the experiments {F13_SHOW} (train_unet.py --lead 1, 2, 3)")
     serif = next((f for f in F13_FONTS if f in {x.name for x in font_manager.fontManager.ttflist}), 'STIXGeneral')
     rc = {'font.family': serif, 'mathtext.fontset': 'stix', 'font.size': 9, 'axes.labelsize': 9,
-          'xtick.labelsize': 8.5, 'ytick.labelsize': 8.5, 'legend.fontsize': 8, 'axes.titlesize': 9.5}
-    ebar = dict(ecolor='black', elinewidth=0.9, capsize=3, zorder=3)
+          'xtick.labelsize': 8.5, 'ytick.labelsize': 8.5, 'legend.fontsize': 8}
     with plt.rc_context(rc):
-        fig, (ax, bx) = plt.subplots(1, 2, figsize=(W2, 3.0), gridspec_kw={'width_ratios': [1, 1.9], 'wspace': 0.3})
-        # (a) FSS against hours, one line per experiment, all starting at the final model (0 h)
+        fig, ax = plt.subplots(figsize=(W1, 2.9))
         xt = {0}
         for exp in F13_SHOW:
-            keys = sorted((k for k in res if k[0] == exp), key=lambda k: k[1])
-            if not keys:
+            ek = [('final', 0)] + sorted((k for k in res if k[0] == exp), key=lambda k: k[1])
+            if len(ek) < 2:
                 continue
-            keys = [('final', 0)] + keys
-            x = np.array([res[k]['hours'] for k in keys]); xt |= set(x.tolist())
-            f = np.array([res[k]['fss'] for k in keys])
-            off = 0.6 if exp == 'history' else -0.6                      # side by side where they share an hour
-            ax.errorbar(x + off, f[:, 0], yerr=[f[:, 0] - f[:, 1], f[:, 2] - f[:, 0]], fmt='o-',
-                        color=F13_COLOURS[exp], ms=4.5, lw=1.3, label=F13_LABELS[exp], **ebar)
+            x = np.array([res[k]['hours'] for k in ek]); xt |= set(x.tolist())
+            f = np.array([res[k]['fss'] for k in ek])
+            ax.errorbar(x, f[:, 0], yerr=[f[:, 0] - f[:, 1], f[:, 2] - f[:, 0]], fmt='o-', color=F13_COLOURS[exp],
+                        ms=4.5, lw=1.3, ecolor='black', elinewidth=0.9, capsize=3, zorder=3, label=F13_LABELS[exp])
         xt = sorted(xt)
         ax.set_xticks(xt); ax.set_xlim(xt[0] - 4, xt[-1] + 4)
-        ax.set_xlabel('Hours'); ax.set_ylabel(f'FSS ({F13_SCALE} × {F13_SCALE} cells)')
-        ax.set_title('(a) FSS', pad=4)
-        ax.legend(loc='lower center', bbox_to_anchor=(0.5, 1.1), ncol=1, frameon=False, borderaxespad=0)
-        # (b) change from the final model for one run, by season and by lightning class
-        labs = [lab for lab, _ in cats]
-        xb = np.array(list(range(4)) + [5 + 1.3 * i for i in range(len(labs) - 4)])   # room for the class names
-        gb = np.array([split[lab]['change'] for lab in labs])
-        bx.errorbar(xb, gb[:, 0], yerr=[gb[:, 0] - gb[:, 1], gb[:, 2] - gb[:, 0]], fmt='o',
-                    color=F13_COLOURS['forecast' if ks[0] == 'forecast' else 'history'], ms=5, **ebar)
-        bx.axhline(0, color='0.3', lw=0.9, zorder=1)
-        bx.axvline(4, color='0.75', lw=0.8, ls=':')
-        bx.set_xticks(xb); bx.set_xticklabels(labs)
-        bx.set_xlim(-0.6, xb[-1] + 0.6)
-        for x0, x1, txt in [(0, 3, 'Season'), (5, xb[-1], 'Lightning activity')]:
-            bx.text((x0 + x1) / 2, -0.17, txt, transform=bx.get_xaxis_transform(), ha='center', va='top', fontsize=9)
-        bx.set_ylabel('FSS change from the final model')
-        bx.set_title(f"(b) {what_b[0].upper() + what_b[1:]}", pad=4)
-        for a_ in (ax, bx):
-            a_.yaxis.grid(True, ls='--', color='0.85', lw=0.6, zorder=0); a_.set_axisbelow(True)
+        ax.set_xlabel('Age of the inputs (hours before the predicted window)' if F13_SHOW == ['forecast'] else 'Hours')
+        ax.set_ylabel(f'FSS ({F13_SCALE} × {F13_SCALE} cells)')
+        ax.yaxis.grid(True, ls='--', color='0.85', lw=0.6, zorder=0); ax.set_axisbelow(True)
+        if len(F13_SHOW) > 1:                            # one line needs no legend
+            ax.legend(loc='best', framealpha=0.9)
     te = c['te_years']
-    line = lambda exp: '; '.join(f"{res[k]['hours']} h: {res[k]['fss'][0]:.2f} (change {res[k]['change'][0]:+.3f} "
-                                 f"[{res[k]['change'][1]:+.3f}, {res[k]['change'][2]:+.3f}])"
+    line = lambda exp: '; '.join(f"{res[k]['hours']} h: {res[k]['fss'][0]:.2f}, change {res[k]['change'][0]:+.3f} "
+                                 f"[{res[k]['change'][1]:+.3f}, {res[k]['change'][2]:+.3f}]"
                                  for k in sorted((k for k in res if k[0] == exp), key=lambda k: k[1]))
     exps = [e for e in F13_SHOW if any(k[0] == e for k in res)]
-    split_txt = '; '.join(f"{lab} {split[lab]['change'][0]:+.3f} [{split[lab]['change'][1]:+.3f}, "
-                          f"{split[lab]['change'][2]:+.3f}]" for lab in labs)
     save(fig, 'F13_storm_history',
-         "What do inputs from the past add? The U-Net retrained with the final model's settings, but with inputs "
-         + (f"only from an earlier {D.agg}-h window (a forecast: nothing from the window whose lightning is predicted)"
-            if 'forecast' in exps else "") + (" or " if len(exps) > 1 else "")
-         + (f"with the inputs of the previous {D.agg}-h windows added to the current ones" if 'history' in exps else "")
-         + "; the model never sees lightning. "
-         f"(a) FSS ({F13_SCALE} × {F13_SCALE} cells) on the {int(common.sum())} windows of the test year"
-         f"{'s' if len(te) > 1 else ''} {', '.join(map(str, te))} that every run covers; 0 h is the final model "
-         f"({res[('final', 0)]['fss'][0]:.2f}). "
-         + ('. '.join(f"{F13_LABELS[e]}: {line(e)}" for e in exps)) + ". "
-         f"(b) The change in FSS from the final model, window by window, with {what_b}, by season and by lightning "
-         f"activity (the classes of Figure 10): {split_txt}. Error bars: 95 % intervals from resampling "
-         f"{BLOCK_DAYS}-day blocks; an interval that crosses zero in (b) means no significant change.")
+         "How fast does the skill fall when the model only sees older inputs? FSS "
+         f"({F13_SCALE} × {F13_SCALE} cells) of the U-Net retrained with the final model's settings but with the inputs "
+         f"of an earlier {D.agg}-h window only (a forecast: nothing from the window whose lightning is predicted; the "
+         f"model never sees lightning), on the {int(common.sum())} windows of the test year{'s' if len(te) > 1 else ''} "
+         f"{', '.join(map(str, te))} that every run covers. 0 h is the final model, which sees the inputs of the "
+         f"predicted window ({res[('final', 0)]['fss'][0]:.2f}). "
+         + ('. '.join(f"{F13_LABELS[e]}: {line(e)}" for e in exps) if len(exps) > 1 else line(exps[0]))
+         + f" (change from the final model, window by window, with its 95 % interval). Error bars: 95 % intervals "
+         f"from resampling {BLOCK_DAYS}-day blocks.")
 
 ITEM, make = 'F13', F13_storm_history
 
