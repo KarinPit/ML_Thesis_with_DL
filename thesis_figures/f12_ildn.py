@@ -70,7 +70,12 @@ def F12_ildn(D):
                     zorder=3 if n == 'ILDN' else 2)
         bx.set_yscale('log'); bx.set_ylabel(f'Strokes in the box per {D.agg} h (+1)')
         bx.set_xlim(t.min(), t.max())
-        bx.xaxis.set_major_formatter(mdates.DateFormatter('%d %b %Y'))
+        if (t.max() - t.min()).days > 120:                  # a long period: month names, the year below
+            bx.xaxis.set_major_locator(mdates.MonthLocator())
+            bx.xaxis.set_major_formatter(mdates.DateFormatter('%b'))
+            bx.set_xlabel(' – '.join(map(str, sorted({t.min().year, t.max().year}))))
+        else:
+            bx.xaxis.set_major_formatter(mdates.DateFormatter('%d %b %Y'))
         bx.set_title(f"({'abcdefgh'[len(maps)]}) Strokes in the box per window", fontsize=8, loc='left', pad=3)
         bx.legend(loc='upper center', bbox_to_anchor=(0.5, -0.14), ncol=2, frameon=False)
         bx.yaxis.grid(True, ls='--', color='0.88', lw=0.6); bx.set_axisbelow(True)
