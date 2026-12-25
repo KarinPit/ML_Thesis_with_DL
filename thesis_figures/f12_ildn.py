@@ -21,7 +21,10 @@ import matplotlib.dates as mdates
 
 # ── settings for this figure ────────────────────────────────────────────────────────────────
 F12_MAPS = ['ILDN', 'WWLLN', 'U-Net', 'U-Net, fine-tuned on ILDN', 'CAPE × P']   # if present
-F12_LINES = ['ILDN', 'WWLLN', 'U-Net', 'U-Net, fine-tuned on ILDN']              # (f), if present
+F12_LINES = ['WWLLN', 'U-Net', 'U-Net, fine-tuned on ILDN']   # (f), (g) …: one strip each against ILDN, if present
+F12_LINE_COLOURS = {'WWLLN': '#000000', 'U-Net': '#519F3E', 'U-Net, fine-tuned on ILDN': '#1B4D2A',
+                    'U-Net, trained on ILDN': '#5E2B7E', 'CAPE × P': '#3B76B0'}   # lines on the grey ILDN area
+F12_ILDN_FILL = '#C4C4C4'               # ILDN in the strips: a light grey area, so every line stays visible
 F12_TITLES = {'U-Net': 'U-Net', 'U-Net, fine-tuned on ILDN': 'Fine-tuned'}
 F12_COLOURS = {'ILDN': '#000000', 'WWLLN': '#8C8C8C', 'U-Net': '#519F3E', 'U-Net, fine-tuned on ILDN': '#1B4D2A',
                'CAPE × P': '#3B76B0'}
@@ -49,8 +52,9 @@ def F12_ildn(D):
     rc = {'font.family': serif, 'mathtext.fontset': 'stix', 'font.size': 8.5, 'axes.titlesize': 8.5,
           'xtick.labelsize': 7.5, 'ytick.labelsize': 7.5, 'legend.fontsize': 7.5, 'axes.labelsize': 8.5}
     with plt.rc_context(rc):
-        fig = plt.figure(figsize=(W2, 3.7))
-        gs = fig.add_gridspec(2, len(maps), height_ratios=[1, 1.1], hspace=0.32, wspace=0.08)
+        lines = [x for x in F12_LINES if x in fields and sc.get(x)]
+        fig = plt.figure(figsize=(W2, 2.0 + 0.95 * len(lines)))
+        gs = fig.add_gridspec(2, len(maps), height_ratios=[1.6, 0.95 * len(lines)], hspace=0.2, wspace=0.08)
         kw = {'projection': PROJ} if PROJ is not None else {}
         axs = []
         for j, n in enumerate(maps):
@@ -62,13 +66,30 @@ def F12_ildn(D):
             axs.append(ax)
         cb = fig.colorbar(im, ax=axs, shrink=0.85, pad=0.015, extend='both')
         cb.set_label('Mean ÷ box mean', fontsize=7.5); cb.ax.tick_params(labelsize=7)
-        bx = fig.add_subplot(gs[1, :])
-        for n in [x for x in F12_LINES if x in fields and (x == 'ILDN' or sc.get(x))]:
-            tot = fields[n][sel].sum((1, 2))
-            lab = n if n == 'ILDN' else f"{n} (r = {sc[n]['spearman_box_total']:.2f})"
-            bx.plot(t, tot + 1, color=F12_COLOURS[n], lw=1.4 if n == 'ILDN' else 1.0, label=lab,
-                    zorder=3 if n == 'ILDN' else 2)
-        bx.set_yscale('log'); bx.set_ylabel(f'Strokes in the box per {D.agg} h (+1)')
+        # (f), (g) …: strokes in the box per window, ILDN as a grey area and one model per strip
+        strips = gs[1, :].subgridspec(len(lines), 1, hspace=0.55)
+        full = pd.date_range(t.min(), t.max(), freq=f'{D.agg}h')   # a regular time axis: gaps stay empty
+        on_full = lambda v: pd.Series(v, index=t).reindex(full).values
+        il = fields['ILDN'][sel].sum((1, 2)) + 1
+        top = max([il.max()] + [fields[n][sel].sum((1, 2)).max() + 1 for n in lines]) * 2
+        bxs = []
+        for k, n in enumerate(lines):
+            bx = fig.add_subplot(strips[k], sharex=bxs[0] if bxs else None)
+            bx.fill_between(full, 1, on_full(il), color=F12_ILDN_FILL, lw=0, label='ILDN', zorder=1)
+            bx.plot(full, on_full(fields[n][sel].sum((1, 2)) + 1), color=F12_LINE_COLOURS.get(n, '#000000'), lw=0.8, zorder=2,
+                    label=f"{n} (r = {sc[n]['spearman_box_total']:.2f})")
+            bx.set_yscale('log'); bx.set_ylim(0.8, top)
+            bx.yaxis.set_major_locator(mticker.LogLocator(base=10, numticks=4))
+            bx.yaxis.grid(True, ls='--', color='0.88', lw=0.6); bx.set_axisbelow(True)
+            bx.text(0, 1.03, f"({'abcdefgh'[len(maps) + k]})", transform=bx.transAxes, fontsize=8,
+                    ha='left', va='bottom')
+            bx.legend(loc='lower left', bbox_to_anchor=(0.035, 0.93), ncol=2, frameon=False, borderaxespad=0,
+                      handlelength=1.5, columnspacing=1.5, fontsize=7.5)
+            if k < len(lines) - 1:
+                plt.setp(bx.get_xticklabels(), visible=False)
+            bxs.append(bx)
+        bxs[len(bxs) // 2].set_ylabel(f'Strokes in the box per {D.agg} h (+1)')
+        bx = bxs[-1]
         bx.set_xlim(t.min(), t.max())
         if (t.max() - t.min()).days > 120:                  # a long period: month names, the year below
             bx.xaxis.set_major_locator(mdates.MonthLocator())
@@ -76,9 +97,6 @@ def F12_ildn(D):
             bx.set_xlabel(' – '.join(map(str, sorted({t.min().year, t.max().year}))))
         else:
             bx.xaxis.set_major_formatter(mdates.DateFormatter('%d %b %Y'))
-        bx.set_title(f"({'abcdefgh'[len(maps)]}) Strokes in the box per window", fontsize=8, loc='left', pad=3)
-        bx.legend(loc='upper center', bbox_to_anchor=(0.5, -0.14), ncol=2, frameon=False)
-        bx.yaxis.grid(True, ls='--', color='0.88', lw=0.6); bx.set_axisbelow(True)
     NUMBERS['F12'] = r['scores']
     per = r['period_common'] if g == 'common' else r['period']
     save(fig, 'F12_ildn',
@@ -86,7 +104,9 @@ def F12_ildn(D):
          f"{ILDN_BOX[1]:g}°N, {ILDN_BOX[2]:g}–{ILDN_BOX[3]:g}°E, {per} ({int(sel.sum())} windows of {D.agg} h). "
          f"({'a'}–{'abcdefgh'[len(maps) - 1]}) Mean lightning divided by its box mean, so the patterns can be compared "
          "although the networks detect different shares of the strokes; r: Spearman correlation with the ILDN map. "
-         f"({'abcdefgh'[len(maps)]}) Strokes in the box per window (log scale); r: Spearman correlation with ILDN. "
+         f"({'abcdefgh'[len(maps)]}–{'abcdefgh'[len(maps) + len(lines) - 1]}) Strokes in the box per window (log "
+         "scale, + 1): ILDN as the grey area and one model or network as the line; r: Spearman correlation with "
+         "ILDN. "
          "ILDN: ground strokes; the models as expected strokes before calibration. The U-Net learned WWLLN; the "
          "fine-tuned U-Net started from it and was trained further on ILDN"
          + (f" (validation year {ILDN_SPLIT[0]}). " if ILDN_SPLIT else " (2017–2020, validated on 2022–2023). ")
