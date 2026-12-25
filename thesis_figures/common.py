@@ -98,6 +98,10 @@ N_MORE_CASES = 6
 N_PERM       = 5                         # F11 repeats of each permutation
 ILDN_BOX     = (30.0, 34.5, 32.0, 36.5)  # lat_min, lat_max, lon_min, lon_max (same as ildn_eval.py)
 ILDN_GLOB    = 'ildn_on_era5_grid_*.nc'  # ILDN ground strokes, hourly on the 0.25° grid (process_ildn.py)
+# more runs compared with ILDN (F12, T5): {name: predictions file}; {base} and {season} come from --pred, e.g.
+# unet_12h_poisson_inoursburqir + _ildnft + _ALL_predictions.nc = the model fine-tuned on ILDN
+# (train_unet.py --target ildn --finetune). Missing files are left out.
+ILDN_EXTRA_RUNS = {'U-Net, fine-tuned on ILDN': '{base}_ildnft_{season}_predictions.nc'}
 LAND_LSM     = 0.5                       # land: lsm ≥ 0.5, sea: lsm < 0.5
 
 # Okabe–Ito colours; one per model in every figure
@@ -1162,33 +1166,74 @@ def _ildn(D):
     mon = pd.DatetimeIndex(ds.time.values).month
     fields['Climatology'] = crop(np.stack([c['clim_by_month'][m] for m in mon[ii]]))
     I = crop(I_full)
+    _m = re.match(r'(.+)_(OND|ALL|M\d+)_predictions\.nc$', os.path.basename(D.pred_path or ''))
+    for name, pat in (ILDN_EXTRA_RUNS.items() if _m else []):
+        path = os.path.join(os.path.dirname(D.pred_path), pat.format(base=_m.group(1), season=_m.group(2)))
+        if not os.path.exists(path):
+            print(f"  ILDN: {os.path.basename(path)} not found — '{name}' left out", flush=True)
+            continue
+        with xr.open_dataset(path) as x:
+            # was the fine-tuned run started from THIS WWLLN model? (the checkpoints' .json passports say)
+            base_ft, main_t = '', str((getattr(D, 'A', None) or {}).get('ckpt_trained_at', ''))
+            try:
+                _A = getattr(D, 'A', None) or {}
+                _tag, _loss = _A.get('run_tag', ''), _A.get('loss') or 'poisson'
+                _j = os.path.join(D.data_dir, f"unet_{D.agg}h_{_loss}{D.stag}{x.attrs.get('run_tag', _tag + '_ildnft')}"
+                                              "_best.pt.json")
+                base_ft = str(json.load(open(_j)).get('finetuned_from') or '')
+            except Exception:
+                pass
+            if base_ft and main_t and base_ft not in ('None', '') and base_ft != main_t:
+                print(f"  ILDN: WARNING — {name} was fine-tuned from the WWLLN model trained at {base_ft}, but the "
+                      f"predictions file is from the model trained at {main_t}: fine-tune it again "
+                      "(train_unet.py --target ildn --finetune) so both start from the same model", flush=True)
+            v = 'pred_count_raw' if 'pred_count_raw' in x else 'pred_count'     # expected strokes, as the U-Net
+            a = (x[v].reindex(time=pr.time.values).reindex(lat=lats, lon=lons, method='nearest', tolerance=0.01)
+                 .transpose('time', 'lat', 'lon').values.astype('float32'))
+        fields[name] = crop(a)                       # NaN in the windows the run has no prediction for
+        print(f"  ILDN: {name} from {os.path.basename(path)} "
+              f"({int(np.isfinite(fields[name]).all(axis=(1, 2)).sum())} windows)", flush=True)
 
     def fss_mean(ob, eb):
         s = fss_series(ob.astype('float32'), eb.astype('float32'), thr=0.5)
         return float(np.nanmean(s)) if np.isfinite(s).any() else np.nan
 
-    def scores(Io, est):
+    def scores(Io, est, t):
         from sklearn.metrics import roc_auc_score
+        ok = np.isfinite(est).all(axis=(1, 2))           # the windows this run has predictions for
+        if ok.sum() < 3:
+            return {}
+        Io, est, t = Io[ok], est[ok], t[ok]
         ti_, te_ = Io.sum((1, 2)), est.sum((1, 2))
         act = ti_ >= 1
         ob = Io >= 1
         f0 = ob.mean()
         thr = np.quantile(est, 1 - f0) if 0 < f0 < 1 else np.inf
         efm = est >= thr if thr > 0 else est > 0
-        return {'spearman_box_total': float(spearmanr(te_, ti_)[0]),
+        s1 = fss_series((Io >= 1).astype('float32'), (est >= 1).astype('float32'), thr=0.5)
+        return {'n_windows': int(ok.sum()), 'fss_ge1_ci': [float(x) for x in mean_ci(s1, block_ids(t))],
+                'spearman_box_total': float(spearmanr(te_, ti_)[0]),
                 'auc_active_window': float(roc_auc_score(act, te_)) if 0 < act.sum() < len(act) else np.nan,
                 'fss_freq_matched': fss_mean(ob, efm), 'fss_ge1': fss_mean(ob, est >= 1),
                 'map_spearman': float(spearmanr(est.mean(0).ravel(), Io.mean(0).ravel())[0]),
                 'ratio_to_ildn': float(te_.sum() / max(ti_.sum(), 1e-9))}
     groups = {str(y): times.year == y for y in years}
     groups['all'] = np.ones(len(times), bool)
-    res = {g: {n: scores(I[m], f[m]) for n, f in fields.items()} for g, m in groups.items()}
+    every = np.all([np.isfinite(f).all(axis=(1, 2)) for f in fields.values()], axis=0)
+    if not every.all():                                  # e.g. a run with test-year predictions only
+        groups['common'] = every                         # the windows every run covers: a fair comparison
+    res = {g: {n: scores(I[m], f[m], times[m]) for n, f in fields.items()} for g, m in groups.items()}
     for g, m in groups.items():
         res[g]['_ildn'] = {'strokes_in_box': int(I[m].sum()), 'windows': int(m.sum())}
     per_year = {y: sorted({m for (yy, m) in covered if yy == y}) for y in years}
     period = '; '.join(f"{months_label(ms)} {y}" for y, ms in per_year.items() if ms)
     print(f"  ILDN comparison: {period}", flush=True)
+    _cm = groups.get('common', groups['all'])
+    _cy = sorted(set(times[_cm].year))
+    _cper = '; '.join(f"{months_label(sorted({m for (yy, m) in covered if yy == y and m in set(times[_cm & (times.year == y)].month)}))} {y}"
+                      for y in _cy)
     D._cache['ildn'] = {'I': I, 'fields': fields, 'times': times, 'years': years, 'scores': res,
+                        'common': _cm, 'period_common': _cper,
                         'blat': lats[bi], 'blon': lons[bj], 'il_hourly': pd.concat(hourly), 'period': period}
     return D._cache['ildn']
 
