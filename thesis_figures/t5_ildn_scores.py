@@ -25,7 +25,7 @@ from thesis_figures.common import *    # noqa: F401,F403  settings, data loading
 import thesis_figures.common as C      # run-time settings: C.MONTHS, C.VAL_MODE, C.OUT_DIR
 
 T5_TITLE = ('Table 5', 'Scores Against the Israeli Lightning Detection Network (ILDN)')   # None: no title
-T5_ORDER = ['U-Net', 'U-Net, fine-tuned on ILDN', 'CAPE × P', 'Climatology', 'WWLLN']        # rows, if present
+T5_ORDER = ['U-Net', 'U-Net, trained on ILDN', 'U-Net, fine-tuned on ILDN', 'CAPE × P', 'Climatology', 'WWLLN']        # rows, if present
 T5_NAMES = {'U-Net': 'U-Net (trained on WWLLN)', 'WWLLN': 'WWLLN (reference)'}
 T5_WORD_WIDTHS = [1.62, 1.02, 0.74, 0.7, 0.64, 0.64, 0.62]        # inches, Word table (sum ≤ 6.27)
 

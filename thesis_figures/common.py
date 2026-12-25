@@ -101,7 +101,8 @@ ILDN_GLOB    = 'ildn_on_era5_grid_*.nc'  # ILDN ground strokes, hourly on the 0.
 # more runs compared with ILDN (F12, T5): {name: predictions file}; {base} and {season} come from --pred, e.g.
 # unet_12h_poisson_inoursburqir + _ildnft + _ALL_predictions.nc = the model fine-tuned on ILDN
 # (train_unet.py --target ildn --finetune). Missing files are left out.
-ILDN_EXTRA_RUNS = {'U-Net, fine-tuned on ILDN': '{base}_ildnft_{season}_predictions.nc'}
+ILDN_EXTRA_RUNS = {'U-Net, trained on ILDN': '{base}_ildn_{season}_predictions.nc',        # --target ildn
+                   'U-Net, fine-tuned on ILDN': '{base}_ildnft_{season}_predictions.nc'}  # --target ildn --finetune
 LAND_LSM     = 0.5                       # land: lsm ≥ 0.5, sea: lsm < 0.5
 
 # Okabe–Ito colours; one per model in every figure
@@ -1184,7 +1185,7 @@ def _ildn(D):
                 base_ft = str(json.load(open(_j)).get('finetuned_from') or '')
             except Exception:
                 pass
-            if base_ft and main_t and base_ft not in ('None', '') and base_ft != main_t:
+            if 'fine-tuned' in name and base_ft and main_t and base_ft not in ('None', '') and base_ft != main_t:
                 print(f"  ILDN: WARNING — {name} was fine-tuned from the WWLLN model trained at {base_ft}, but the "
                       f"predictions file is from the model trained at {main_t}: fine-tune it again "
                       "(train_unet.py --target ildn --finetune) so both start from the same model", flush=True)

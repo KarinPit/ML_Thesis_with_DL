@@ -5,11 +5,12 @@ Figure 7 (Figure 2 in the thesis) again, with ILDN as the truth, in the box arou
 (a) FSS (3 × 3 cells, ≥ 1 stroke) of every 12-h window, as a running mean.
 (b) Modified FSS (MFSS) per intensity bin: an event is a cell whose stroke density falls inside the bin, in both
     ILDN and the model; bars are the mean over windows, error bars 95 % block-bootstrap intervals.
-Models: climatology and persistence (both from ILDN), CAPE × P, the U-Net (learned WWLLN) and the U-Net fine-tuned on
-ILDN (if that run exists: ILDN_EXTRA_RUNS in common.py). Windows: the test windows every model covers.
+Models: climatology and persistence (both from ILDN), CAPE × P, the U-Net (learned WWLLN), the U-Net trained on ILDN
+only (same settings, from scratch) and the U-Net fine-tuned on ILDN (each if its run exists: ILDN_EXTRA_RUNS in
+common.py). Windows: the test windows every model covers.
 Calibration (F17_CALIBRATE = 'ildn'): ILDN detects a different share of the strokes than WWLLN, so the WWLLN-scaled
 estimates are quantile-mapped to ILDN on the ILDN validation windows (F17_FIT_YEARS), as train_unet.py does for the
-fine-tuned run (whose own calibrated predictions are used).
+ILDN runs (whose own calibrated predictions are used).
 
 Run just this item (on EC2, from the repo folder):
     python -m thesis_figures.f17_ildn_skill --pred unet_12h_poisson_inoursburqir_ALL_predictions.nc
@@ -23,14 +24,15 @@ from thesis_figures.f07_skill_by_intensity import F7_BINS, _serif
 import matplotlib.dates as mdates
 
 # ── settings for this figure ────────────────────────────────────────────────────────────────
-FT = 'U-Net, fine-tuned on ILDN'
+FT, SCR = 'U-Net, fine-tuned on ILDN', 'U-Net, trained on ILDN'
 F17_MODELS = [('Climatology', '#8C8C8C'), ('Persistence', '#EE8636'), ('CAPE × P', '#3B76B0'),
-              ('U-Net', '#519F3E'), (FT, '#1B4D2A')]           # (model, colour), in this order; left out if absent
+              ('U-Net', '#519F3E'), (SCR, '#5E2B7E'), (FT, '#1B4D2A')]   # (model, colour), in this order;
+                                                                             # left out if absent
 F17_REFERENCE = None                   # ('WWLLN', '#000000') adds WWLLN itself, as a reference
 F17_CALIBRATE = 'ildn'                 # 'ildn' (see above) or 'none' (expected strokes, as the models give them)
 F17_FIT_YEARS = [2022, 2023]           # ILDN validation years (ILDN_VAL_YEARS in train_unet.py); those with data
 F17_MIN_FIT = 100                      # fewer windows than this to fit on → no calibration, with a warning
-F17_CLIM_YEARS = [2017, 2018, 2019, 2020]   # ILDN climatology: the ILDN training years of the fine-tuned run
+F17_CLIM_YEARS = [2017, 2018, 2019, 2020]   # ILDN climatology: the ILDN training years of the ILDN runs
 F17_SMOOTH_DAYS = 15                   # running mean of panel (a), in days
 F17_MIN_SCORED = 1                     # (a): windows with a score needed in the 15 days to draw the line (in the
                                        # small box many windows have no lightning in ILDN or the model: no FSS)
@@ -84,8 +86,9 @@ def F17_ildn_skill(D):
         print(f"  F17: WARNING — only {int(fit.sum())} ILDN windows in {F17_FIT_YEARS} with predictions "
               f"(needs {F17_MIN_FIT}; the 2023 predictions are in …_predictions_extra.nc): no calibration", flush=True)
     est = {n: (calibrate(v[fit], I[fit], v[sel]) if cal else v[sel]).astype('float32') for n, v in raw.items()}
-    if FT in F:
-        est[FT] = (r['fields_cal'].get(FT, F[FT]) if cal else F[FT])[sel]
+    for n in ILDN_EXTRA_RUNS:                                # the ILDN runs, calibrated in train_unet.py
+        if n in F:
+            est[n] = (r['fields_cal'].get(n, F[n]) if cal else F[n])[sel]
     # persistence: ILDN of the previous window
     row = {t: k for k, t in enumerate(times)}
     step = pd.Timedelta(hours=D.agg)
@@ -152,7 +155,8 @@ def F17_ildn_skill(D):
                       '(strokes km$^{-2}$ yr$^{-1}$)')
         bx.set_title(f'(b) MFSS per lightning intensity bin against ILDN ({D.agg}-h windows)')
         h_, l_ = bx.get_legend_handles_labels()
-        ax.legend(h_, l_, loc='lower center', bbox_to_anchor=(0.5, 1.15), ncol=len(l_), frameon=False,
+        ax.legend(h_, l_, loc='lower center', bbox_to_anchor=(0.5, 1.15), ncol=len(l_) if len(l_) <= 5 else 3,
+                  frameon=False,
                   handlelength=1.6, columnspacing=1.4, borderaxespad=0)
     # printed summary (for the text)
     per = r['period_common'] if 'common' in r['scores'] else r['period']
@@ -163,10 +167,12 @@ def F17_ildn_skill(D):
         m_, lo_, hi_ = res[(n, 'mean FSS')]
         bins = '  '.join(f"{res[(n, f'bin {lo:g}–{hi:g}')][0]:.2f}" for lo, hi in F17_BINS)
         print(f"    {n:28s} FSS {m_:.2f} [{lo_:.2f}, {hi_:.2f}]   MFSS per bin: {bins}", flush=True)
-    if FT in series and 'U-Net' in series:
-        d = paired_ci(series[FT], series['U-Net'], blocks)
-        res[('fine-tuned − U-Net', 'FSS')] = [float(x) for x in d]
-        print(f"    fine-tuned − U-Net: FSS {d[0]:+.3f} [{d[1]:+.3f}, {d[2]:+.3f}]", flush=True)
+    for a_, b_, lab in ((FT, 'U-Net', 'fine-tuned − U-Net'), (SCR, 'U-Net', 'trained on ILDN − U-Net'),
+                        (FT, SCR, 'fine-tuned − trained on ILDN')):
+        if a_ in series and b_ in series:
+            d = paired_ci(series[a_], series[b_], blocks)
+            res[(lab, 'FSS')] = [float(x) for x in d]
+            print(f"    {lab}: FSS {d[0]:+.3f} [{d[1]:+.3f}, {d[2]:+.3f}]", flush=True)
     NUMBERS['F17'] = {'period': per, 'windows': int(sel.sum()), 'calibrated': bool(cal),
                       **{f'{a} | {b}': v for (a, b), v in res.items()}}
     lat_mid = float(np.mean(r['blat']))
@@ -181,11 +187,14 @@ def F17_ildn_skill(D):
          f"{F17_SMOOTH_DAYS}-day running mean. (b) Modified FSS (MFSS) per lightning-intensity bin, as in Figure 7; "
          f"bars are the mean over the windows and error bars 95 % intervals from resampling {BLOCK_DAYS}-day blocks. "
          f"One ILDN stroke per cell per {D.agg} h is about {dens:.1f} strokes km$^{{-2}}$ yr$^{{-1}}$ at "
-         f"{lat_mid:.0f}°N. The U-Net learned WWLLN; the fine-tuned U-Net started from it and was trained further "
-         "on ILDN. "
+         f"{lat_mid:.0f}°N. The U-Net learned WWLLN (2013–2020)"
+         + ("; the U-Net trained on ILDN has the same inputs and settings but learned only ILDN (2017–2020)"
+            if SCR in order else '')
+         + ("; the fine-tuned U-Net started from the WWLLN U-Net and was trained further on ILDN"
+            if FT in order else '') + ". "
          + (f"CAPE × P, the U-Net and the climatology are calibrated to ILDN by quantile mapping on "
-            f"{', '.join(map(str, sorted(set(times[fit].year))))}; the fine-tuned U-Net was calibrated in the same way "
-            "on its validation years. " if cal else "All models as expected strokes, without calibration. ")
+            f"{', '.join(map(str, sorted(set(times[fit].year))))}; the ILDN runs were calibrated in the same way "
+            "on their validation years (2022–2023). " if cal else "All models as expected strokes, without calibration. ")
          + "Baselines: " + ' and '.join(base[n] for n in ('Climatology', 'Persistence') if n in order) + '.')
 
 ITEM, make = 'F17', F17_ildn_skill
