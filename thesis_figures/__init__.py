@@ -37,6 +37,7 @@ To change how a figure looks, edit its file below. Colours, sizes, fonts and the
     T4   t4_bias_land_sea.py                Table 4: mean bias over land and sea
     T5   t5_ildn_scores.py                  Table 5: scores against ILDN
     T6   t6_ildn_table3.py                  Table 6: the scores of Table 3 against ILDN (test period)
+    T7   t7_data_splits.py                  Table 7: data used for training, validation and testing
     A1   a1_monthly_maps.py                 Appendix A1: seasonal maps, observed and U-Net
     A2   a2_input_correlations.py           Appendix A2: correlation of each input with lightning
     A3   a3_all_pixels.py                   Appendix A3: every cell and window, observed against U-Net

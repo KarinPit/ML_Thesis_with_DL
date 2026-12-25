@@ -469,7 +469,7 @@ def _docx_runs(par, text, size, **k):
 
 
 def table_docx(name, columns, rows, align, widths, title=None, subtitle=None, note=None, footnotes=(),
-               head_align=None, size=9):
+               head_align=None, size=9, keep_breaks=False):
     """The same table as table_figure, as a Word table (tables/<name>.docx) with the same look: pale panel, Times
     New Roman, the three rules. Copy it into the thesis with Keep Source Formatting. widths: inches per column
     (A4 with 1-in margins has 6.27 in). Needs python-docx (pip install python-docx); skipped without it."""
@@ -562,7 +562,14 @@ def table_docx(name, columns, rows, align, widths, title=None, subtitle=None, no
         for j, v in enumerate(row):
             cl = r.cells[j]; style(cl, bottom=12 if i == len(rows) - 1 else None, w=widths[j])
             cl.vertical_alignment = WD_ALIGN_VERTICAL.TOP
-            _docx_runs(par(cl, al=align[j], hang=align[j] == 'l' and j > 0), re.sub(r'\n\s*', ' ', str(v)), size)
+            if keep_breaks:                              # the cell's own line breaks, no hanging indent
+                p = par(cl, al=align[j])
+                for k, line in enumerate(str(v).split('\n')):
+                    if k:
+                        p.add_run().add_break()
+                    _docx_runs(p, line, size)
+            else:
+                _docx_runs(par(cl, al=align[j], hang=align[j] == 'l' and j > 0), re.sub(r'\n\s*', ' ', str(v)), size)
     if note or footnotes:
         cell = full_row()
         if note:

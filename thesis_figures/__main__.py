@@ -36,6 +36,7 @@ MODULES = {
     'T4': 't4_bias_land_sea',
     'T5': 't5_ildn_scores',
     'T6': 't6_ildn_table3',
+    'T7': 't7_data_splits',
     'A1': 'a1_monthly_maps',
     'A2': 'a2_input_correlations',
     'A3': 'a3_all_pixels',
