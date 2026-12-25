@@ -57,6 +57,9 @@ N_LAGS        = 1              # 1 = inputs of the current window only; 3 = also
                                #     (storm history, Fig. 13). Inputs are stacked oldest → newest.
 LAG_CONTROL   = False          # N_LAGS > 1 only: the earlier slots get inputs of RANDOM other windows (same
                                #     split) — same number of inputs, no storm history (control run, Fig. 13)
+LEAD          = 0              # 0 = the inputs end with the window whose lightning is predicted; K > 0: the model
+                               #     sees ONLY the inputs of K windows earlier (K × AGG_HOURS h) — a forecast,
+                               #     nothing from the predicted window itself (Fig. 13, --lead 1 / 2 / 3)
 N_TRAIN_YEARS = None           # None = all training years; N = only the last N training years (learning curve)
 
 SEED       = 13                # random seed (other seeds: --seed 14 …)
@@ -103,6 +106,7 @@ import argparse
 _ap = argparse.ArgumentParser(description='Train the lightning U-Net. Without options: the settings in this file.')
 _ap.add_argument('--lags', type=int, help='N_LAGS: number of windows the model sees (3 = storm history, Fig. 13)')
 _ap.add_argument('--lag-control', action='store_true', help='LAG_CONTROL: earlier slots from random other windows')
+_ap.add_argument('--lead', type=int, help='LEAD: use only the inputs of this many windows earlier (a forecast)')
 _ap.add_argument('--train-years', type=int, help='N_TRAIN_YEARS: train on the last N training years only (learning curve)')
 _ap.add_argument('--seed', type=int, help='SEED: random seed')
 _ap.add_argument('--norm', choices=['all', 'month'], help="NORM: 'all' (one mean/std) or 'month' (per calendar month)")
@@ -124,6 +128,8 @@ if _args.lags:
     N_LAGS = _args.lags
 if _args.lag_control:
     LAG_CONTROL = True
+if _args.lead is not None:
+    LEAD = _args.lead
 if _args.train_years:
     N_TRAIN_YEARS = _args.train_years
 if _args.seed is not None:
@@ -157,6 +163,7 @@ PREP_PATH  = f'{DATA_DIR}/jones_israel_{AGG_HOURS}h_{CACHE_SEASON}{INPUT_TAG}.nc
 # '_inoursburqir_ildnft' (ILDN target, fine-tuned)
 TARGET_TAG = '' if TARGET == 'wwlln' else (('_ildnft' + (f'last{FT_LAST}' if FT_LAST else '')) if FINETUNE else '_ildn')
 _OTHER_TAG = ((f'_lags{N_LAGS}' if N_LAGS > 1 else '') + ('ctrl' if N_LAGS > 1 and LAG_CONTROL else '')
+              + (f'_lead{LEAD}' if LEAD else '')
               + (f'_train{N_TRAIN_YEARS}y' if N_TRAIN_YEARS else '') + (f'_seed{SEED}' if SEED != 13 else '')
               + (f'_norm{NORM}' if NORM != 'all' else ''))
 RUN_TAG    = INPUT_TAG + TARGET_TAG + _OTHER_TAG
@@ -249,6 +256,8 @@ if not (isinstance(N_LAGS, int) and N_LAGS >= 1):
     sys.exit(f"N_LAGS must be a whole number ≥ 1 (got {N_LAGS!r})")
 if LAG_CONTROL and N_LAGS == 1:
     sys.exit("LAG_CONTROL needs N_LAGS > 1 (e.g. --lags 3 --lag-control)")
+if not (isinstance(LEAD, int) and LEAD >= 0):
+    sys.exit(f"LEAD must be a whole number ≥ 0 (got {LEAD!r})")
 if NORM not in ('all', 'month'):
     sys.exit(f"NORM must be 'all' or 'month' (got {NORM!r})")
 if MSE_UNNORM not in ('direct', 'jones'):
@@ -418,19 +427,20 @@ if N_TRAIN_YEARS:
         sys.exit(f"N_TRAIN_YEARS = {N_TRAIN_YEARS}, but there are only {len(_tr_years)} training years")
     idx_train = idx_train[np.isin(years[idx_train], _tr_years[-N_TRAIN_YEARS:])]   # the most recent N
 
-# N_LAGS > 1: a window is used only if the N_LAGS − 1 windows before it exist (no gap)
+# N_LAGS > 1 or LEAD > 0: a window is used only if the windows it needs before it exist (no gap)
 _t_all   = ds.time.values
 _t_index = {t: i for i, t in enumerate(_t_all)}
 _step    = np.timedelta64(AGG_HOURS, 'h')
 def lag_sources(i):
-    """Indices of the windows the model sees for window i, oldest first (None if one is missing)."""
-    src = [_t_index.get(_t_all[i] - k * _step) for k in range(N_LAGS - 1, -1, -1)]
+    """Indices of the windows the model sees for window i, oldest first (None if one is missing).
+    LEAD > 0: all of them LEAD windows earlier, so nothing from window i itself."""
+    src = [_t_index.get(_t_all[i] - (k + LEAD) * _step) for k in range(N_LAGS - 1, -1, -1)]
     return None if any(s is None for s in src) else src
-if N_LAGS > 1:
+if N_LAGS > 1 or LEAD:
     _has_hist = np.array([lag_sources(i) is not None for i in range(len(_t_all))])
     n_drop = [int((~_has_hist[i]).sum()) for i in (idx_train, idx_val, idx_test)]
     idx_train, idx_val, idx_test = (i[_has_hist[i]] for i in (idx_train, idx_val, idx_test))
-    print(f"N_LAGS = {N_LAGS}: windows without {N_LAGS - 1} previous windows dropped "
+    print(f"N_LAGS = {N_LAGS}, LEAD = {LEAD}: windows without the {N_LAGS - 1 + LEAD} previous windows they need dropped "
           f"(train {n_drop[0]}, val {n_drop[1]}, test {n_drop[2]})", flush=True)
 print(f"Excluded years: {EXCLUDE_YEARS}", flush=True)
 _ml = lambda ms: 'all months' if list(ms) == list(range(1, 13)) else f"months {list(ms)}"
@@ -493,7 +503,7 @@ def to_tensor(d, keep_nan=False):
         arr = np.nan_to_num(arr, nan=0.0)
     return torch.tensor(arr, dtype=torch.float32).permute(0, 3, 1, 2)
 
-if N_LAGS == 1:
+if N_LAGS == 1 and not LEAD:
     tr_X_tensor, val_X_tensor, test_X_tensor = (to_tensor(zscore_X(d)) for d in (X_tr, X_va, X_te))
 else:
     Z_all = to_tensor(zscore_X(ds_model[feature_name]))           # every window, (time, feature, lat, lon)
@@ -653,6 +663,7 @@ run_meta = {'train_years': TRAIN_YEARS, 'val_years': list(VAL_YEARS), 'test_year
             'excluded_years': list(EXCLUDE_YEARS), 'features': list(feature_name), 'loss': LOSS,
             'log_features': list(LOG_USED), 'agg_hours': AGG_HOURS, 'months': list(ACTIVE_MONTHS),
             'test_months': list(TEST_MONTHS), 'norm': NORM, 'n_lags': N_LAGS, 'lag_control': bool(LAG_CONTROL),
+            'lead': LEAD,
             'hyperparams': {'seed': SEED, 'batch_size': BATCH_SIZE, 'max_epochs': EPOCHS, 'patience': PATIENCE,
                             'lr': LR_USED, 'grad_clip': GRAD_CLIP},
             'model': {'name': type(model).__name__, 'source_md5': _model_md5,
@@ -771,7 +782,7 @@ def save_predictions(path, pred, pred_raw, obs, extra_attrs=None):
         'fss_threshold': FSS_THRESHOLD, 'fss_window': FSS_WINDOW,
         'hyperparams': json.dumps(run_meta['hyperparams']), 'model': json.dumps(run_meta['model']),
         'training': json.dumps(run_meta.get('training')), 'run_tag': RUN_TAG, 'seed': SEED,
-        'n_lags': N_LAGS, 'lag_control': int(LAG_CONTROL), 'target': TARGET,
+        'n_lags': N_LAGS, 'lag_control': int(LAG_CONTROL), 'lead': LEAD, 'target': TARGET,
         **({'ildn_box': json.dumps(list(ILDN_BOX)), 'init': run_meta.get('init')} if MASKED else {}),
         **(extra_attrs or {})})
     ds_out.to_netcdf(path)
@@ -786,10 +797,10 @@ if missing_extra:
     print(f"EXTRA_PRED_YEARS {missing_extra}: no complete {AGG_HOURS}-h windows in the data — skipped", flush=True)
 if extra_years:
     idx_extra   = np.where(np.isin(years, extra_years) & in_test_m)[0]
-    if N_LAGS > 1:
+    if N_LAGS > 1 or LEAD:
         idx_extra = idx_extra[_has_hist[idx_extra]]
     obs_extra   = ds['ltg'].isel(time=idx_extra)
-    extra_X     = (to_tensor(zscore_X(ds_model[feature_name].isel(time=idx_extra))) if N_LAGS == 1
+    extra_X     = (to_tensor(zscore_X(ds_model[feature_name].isel(time=idx_extra))) if N_LAGS == 1 and not LEAD
                    else stack_lags(idx_extra))
     pred_ex_raw = to_counts(predict_raw(extra_X), obs_extra)
     pred_ex     = np.interp(pred_ex_raw, qp, qo).reshape(pred_ex_raw.shape) if CALIBRATE else pred_ex_raw
