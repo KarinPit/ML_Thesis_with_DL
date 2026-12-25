@@ -28,6 +28,7 @@ if __package__ in (None, ''):          # also works as: python thesis_figures/f1
 from thesis_figures.common import *    # noqa: F401,F403  settings, data loading, helpers
 import thesis_figures.common as C      # run-time settings: C.MONTHS, C.VAL_MODE, C.OUT_DIR
 from matplotlib import font_manager
+from thesis_figures.f10_case_studies import F10_CLASSES, _SEASON   # lightning classes and seasons as Figure 10
 
 # ── settings for this figure ────────────────────────────────────────────────────────────────
 F13_SCALE = 3                           # FSS neighbourhood (cells)
@@ -36,6 +37,8 @@ F13_SHOW_CONTROL = False                # True: also the control run (random pas
 # baselines as horizontal lines (they see no past weather; persistence IS the past: the previous window's lightning)
 F13_BASELINES = []                      # none; e.g. [('CAPE × P', '#3B76B0', '--'), ('Persistence', '#EE8636', '-.')]
 F13_FONTS = ['Times New Roman', 'Times', 'Liberation Serif', 'Nimbus Roman', 'STIXGeneral']
+F13_SPLIT_WINDOWS = 2                   # (b): the run split by season and lightning class (2 windows = 12 h of past
+                                        #      inputs); None = the run with the largest gain in (a)
 
 
 def _runs(D):
@@ -81,67 +84,86 @@ def F13_storm_history(D):
               + (f"   gain {g[0]:+.3f} [{g[1]:+.3f}, {g[2]:+.3f}]" if k != (1, False) else "   (final model)"), flush=True)
     NUMBERS['F13'] = {f"{hours(n)} h {'control' if ct else 'history'}": {a: ([float(x) for x in b] if isinstance(b, tuple)
                       else b) for a, b in v.items()} for (n, ct), v in res.items()}
+    hist = sorted(k for k in res if not k[1] and k != (1, False))
+    ctrl = sorted(k for k in res if k[1]) if F13_SHOW_CONTROL else []
+    if not hist:
+        raise Missing('runs with real storm history (train_unet.py --lags 2, 3, 4)')
+    # (b) one run split by season and by lightning class (classes: as Figure 10, over the test windows with lightning)
+    ks = (F13_SPLIT_WINDOWS, False) if (F13_SPLIT_WINDOWS, False) in res else max(hist, key=lambda k: res[k]['gain'][0])
+    tot = obs.sum((1, 2))
+    f_u = fss_series(obs, c['M']['U-Net'])
+    has = (tot > 0) & np.isfinite(f_u)
+    mon = pd.DatetimeIndex(c['times']).month
+    cats = [(sn, np.array([_SEASON[m] == sn for m in mon])) for sn in ['DJF', 'MAM', 'JJA', 'SON']]
+    for key, lab, (p0, p1) in F10_CLASSES:
+        lo, hi = np.percentile(tot[has], [p0, p1])
+        cats.append((lab, has & (tot >= lo) & ((tot <= hi) if p1 >= 100 else (tot < hi))))
+    split = {}
+    print(f"    gain with {hours(ks[0])} h of past inputs, by season and lightning class:")
+    for lab, sel in cats:
+        m = sel & np.isfinite(s[ks]) & np.isfinite(base)
+        split[lab] = {'gain': paired_ci(s[ks][m], base[m], blocks[m]), 'n': int(m.sum()),
+                      'fss_final': float(np.mean(base[m])) if m.any() else np.nan}
+        g = split[lab]['gain']
+        print(f"      {lab:<9} {g[0]:+.3f} [{g[1]:+.3f}, {g[2]:+.3f}]   ({m.sum()} windows, FSS of the final model "
+              f"{split[lab]['fss_final']:.2f})", flush=True)
+    NUMBERS['F13']['split_hours'] = hours(ks[0])
+    NUMBERS['F13']['split'] = {k: {'gain': [float(x) for x in v['gain']], 'n': v['n'], 'fss_final': v['fss_final']}
+                               for k, v in split.items()}
     serif = next((f for f in F13_FONTS if f in {x.name for x in font_manager.fontManager.ttflist}), 'STIXGeneral')
     rc = {'font.family': serif, 'mathtext.fontset': 'stix', 'font.size': 9, 'axes.labelsize': 9,
           'xtick.labelsize': 8.5, 'ytick.labelsize': 8.5, 'legend.fontsize': 8, 'axes.titlesize': 9.5}
-    hist = sorted(k for k in res if not k[1])
-    ctrl = sorted(k for k in res if k[1]) if F13_SHOW_CONTROL else []
-    base_res = {}
-    for b, col, ls in F13_BASELINES:
-        if b not in c['M']:
-            continue
-        v = D.valid(b, c)
-        base_res[b] = mean_ci(fss_series(obs, c['M'][b], w=F13_SCALE, valid=common if v is None else common & v), blocks)
-        print(f"    {b:<12} FSS {base_res[b][0]:.3f} [{base_res[b][1]:.3f}, {base_res[b][2]:.3f}]", flush=True)
-    NUMBERS['F13']['baselines'] = {b: [float(x) for x in v] for b, v in base_res.items()}
-    xt = sorted({hours(n) for n, _ in res})
-    dx = 0.012 * max(xt[-1], 12)                              # small offset so control and history do not overlap
-    gains = '; '.join(f"{hours(n)} h{' (control)' if ct else ''}: {res[(n, ct)]['gain'][0]:+.3f} "
-                      f"[{res[(n, ct)]['gain'][1]:+.3f}, {res[(n, ct)]['gain'][2]:+.3f}]"
-                      for n, ct in res if (n, ct) != (1, False) and (F13_SHOW_CONTROL or not ct))
+    col = F13_COLOURS['history']
+    ebar = dict(ecolor='black', elinewidth=0.9, capsize=3, zorder=3)
     with plt.rc_context(rc):
-        fig, ax = plt.subplots(figsize=(W1, 3.0))
-        for b, col, ls in F13_BASELINES:
-            if b in base_res:
-                m, lo, hi = base_res[b]
-                ax.axhspan(lo, hi, color=col, alpha=0.12, lw=0, zorder=1)
-                ax.axhline(m, color=col, ls=ls, lw=1.3, zorder=2, label=b)
-        for keys, col, mk, lab, off in [(hist, F13_COLOURS['history'], 'o', 'U-Net with past inputs', 0),
-                                        (ctrl, F13_COLOURS['control'], 's', 'Control: random past inputs', dx)]:
-            if not keys:
-                continue
-            x = np.array([hours(n) for n, _ in keys]) + off
-            f = np.array([res[k]['fss'] for k in keys])
-            ax.errorbar(x, f[:, 0], yerr=[f[:, 0] - f[:, 1], f[:, 2] - f[:, 0]], fmt=mk + ('-' if keys is hist else ''),
-                        color=col, ms=5, lw=1.3, ecolor='black', elinewidth=0.9, capsize=3, label=lab, zorder=3)
-        ax.set_xticks(xt); ax.set_xlabel('Hours of past inputs the model sees')
-        ax.set_xlim(xt[0] - 0.08 * max(xt[-1], 12), xt[-1] + 0.08 * max(xt[-1], 12))
-        ax.yaxis.grid(True, ls='--', color='0.85', lw=0.6, zorder=0); ax.set_axisbelow(True)
-        ax.set_ylabel(f'FSS ({F13_SCALE} × {F13_SCALE} cells)')
-        if base_res:                                     # with baselines: the whole 0–1 scale, as Figure 2
-            ax.set_ylim(0, 1)
-        h, l = ax.get_legend_handles_labels()
-        order = [l.index(x) for x in ['U-Net with past inputs', 'Control: random past inputs'] + [b for b, *_ in F13_BASELINES]
-                 if x in l]
-        if len(order) > 1:                               # one series needs no legend
-            ax.legend([h[i] for i in order], [l[i] for i in order], loc='lower center', bbox_to_anchor=(0.5, 1.02),
-                      ncol=2, frameon=False, borderaxespad=0, handlelength=2.2, columnspacing=1.2)
+        fig, (ax, bx) = plt.subplots(1, 2, figsize=(W2, 3.0), gridspec_kw={'width_ratios': [1, 1.9], 'wspace': 0.3})
+        # (a) gain against hours of past inputs
+        x = np.array([hours(n) for n, _ in hist])
+        g = np.array([res[k]['gain'] for k in hist])
+        ax.errorbar(x, g[:, 0], yerr=[g[:, 0] - g[:, 1], g[:, 2] - g[:, 0]], fmt='o-', color=col, ms=5, lw=1.3, **ebar)
+        if ctrl:
+            xc = np.array([hours(n) for n, _ in ctrl]) + 1.0
+            gc = np.array([res[k]['gain'] for k in ctrl])
+            ax.errorbar(xc, gc[:, 0], yerr=[gc[:, 0] - gc[:, 1], gc[:, 2] - gc[:, 0]], fmt='s',
+                        color=F13_COLOURS['control'], ms=5, label='Control: random past inputs', **ebar)
+            ax.legend(loc='best', framealpha=0.9)
+        ax.axhline(0, color='0.3', lw=0.9, zorder=1)
+        ax.set_xticks(x); ax.set_xlim(x.min() - 6, x.max() + 6)
+        ax.set_xlabel('Hours of past inputs the model sees')
+        ax.set_ylabel('FSS gain over the final model')
+        ax.set_title('(a) Gain by hours of past inputs', pad=4)
+        # (b) the same gain for one run, by season and by lightning class
+        labs = [lab for lab, _ in cats]
+        xb = np.array(list(range(4)) + [5 + 1.3 * i for i in range(len(labs) - 4)])   # room for the class names
+        gb = np.array([split[lab]['gain'] for lab in labs])
+        bx.errorbar(xb, gb[:, 0], yerr=[gb[:, 0] - gb[:, 1], gb[:, 2] - gb[:, 0]], fmt='o', color=col, ms=5, **ebar)
+        bx.axhline(0, color='0.3', lw=0.9, zorder=1)
+        bx.axvline(4, color='0.75', lw=0.8, ls=':')
+        bx.set_xticks(xb); bx.set_xticklabels(labs)
+        bx.set_xlim(-0.6, xb[-1] + 0.6)
+        for x0, x1, txt in [(0, 3, 'Season'), (5, xb[-1], 'Lightning activity')]:
+            bx.text((x0 + x1) / 2, -0.17, txt, transform=bx.get_xaxis_transform(), ha='center', va='top', fontsize=9)
+        bx.set_ylabel('FSS gain over the final model')
+        bx.set_title(f'(b) Gain with {hours(ks[0])} h of past inputs', pad=4)
+        for a_ in (ax, bx):
+            a_.yaxis.grid(True, ls='--', color='0.85', lw=0.6, zorder=0); a_.set_axisbelow(True)
     te = c['te_years']
+    fss_txt = '; '.join(f"{hours(n)} h: {res[(n, False)]['fss'][0]:.2f}" for n, ct in res if not ct)
+    split_txt = '; '.join(f"{lab} {split[lab]['gain'][0]:+.3f} [{split[lab]['gain'][1]:+.3f}, {split[lab]['gain'][2]:+.3f}]"
+                          for lab in labs)
     save(fig, 'F13_storm_history',
-         f"Does looking into the past help? FSS ({F13_SCALE} × {F13_SCALE} cells) of the U-Net trained with the inputs of "
-         f"the previous {D.agg}-h windows stacked next to those of the current window (0 h: the final model, which "
-         "sees only the current window), on the "
-         f"{int(common.sum())} windows of the test year{'s' if len(te) > 1 else ''} {', '.join(map(str, te))} that "
-         "every run covers. The model never sees lightning; the past is the weather inputs of earlier windows. "
-         + ("Square: a control run with the same number of inputs, filled with inputs of random other windows. "
-            if F13_SHOW_CONTROL else "")
-         + (("Horizontal lines: " if len(base_res) > 1 else "Dashed line: ")
-            + ', '.join(f"{b} ({base_res[b][0]:.2f})" for b in base_res) + " on the same windows, with "
-            + ("their 95 % intervals" if len(base_res) > 1 else "its 95 % interval") + " shaded"
-            + ("; persistence is the observed lightning of the previous window" if 'Persistence' in base_res else "")
-            + ". " if base_res else "")
-         + f"Error bars: 95 % intervals from resampling {BLOCK_DAYS}-day blocks. Gain over the final model, compared window "
-         f"by window (paired, 95 % interval): {gains}. Runs with several random seeds are averaged window by window.")
+         f"Does looking into the past help? The U-Net trained with the inputs of the previous {D.agg}-h windows stacked "
+         "next to those of the current window, compared with the final model (which sees only the current window), "
+         f"window by window on the {int(common.sum())} windows of the test year{'s' if len(te) > 1 else ''} "
+         f"{', '.join(map(str, te))} that every run covers. The model never sees lightning; the past is the weather "
+         f"inputs of earlier windows. (a) Gain in FSS ({F13_SCALE} × {F13_SCALE} cells) over the final model; FSS: "
+         f"{fss_txt}. (b) The gain with {hours(ks[0])} h of past inputs by season and by lightning activity (the "
+         "classes of Figure 10: weak, regular and extreme by the number of strokes observed in the domain): "
+         f"{split_txt}. "
+         + ("Squares: a control run with the same number of inputs, filled with inputs of random other windows. "
+            if ctrl else "")
+         + f"Error bars: 95 % intervals from resampling {BLOCK_DAYS}-day blocks; an interval that crosses zero means "
+         "no significant gain. Runs with several random seeds are averaged window by window.")
 
 ITEM, make = 'F13', F13_storm_history
 
