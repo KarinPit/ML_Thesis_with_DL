@@ -26,6 +26,7 @@ MODULES = {
     'F13': 'f13_storm_history',
     'F14': 'f14_scores_bars',
     'F15': 'f15_seeds',
+    'F16': 'f16_roc_pr',
     'T1': 't1_data_sources',
     'T2': 't2_model_training',
     'T3': 't3_scores',
