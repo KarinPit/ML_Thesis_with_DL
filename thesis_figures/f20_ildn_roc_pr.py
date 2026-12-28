@@ -25,8 +25,8 @@ from thesis_figures.f17_ildn_skill import ildn_estimates
 # ── settings for this figure ────────────────────────────────────────────────────────────────
 F20_MODELS = [('U-Net', '#519F3E'), ('U-Net, trained on ILDN', '#5E2B7E'), ('U-Net, fine-tuned on ILDN', '#1B4D2A'),
               ('CAPE × P', '#3B76B0'), ('Climatology', '#8C8C8C')]       # (model, colour) as Figure 17; if present
-F20_NAMES = {'U-Net': 'U-Net (WWLLN)', 'U-Net, trained on ILDN': 'U-Net (ILDN)',
-             'U-Net, fine-tuned on ILDN': 'Fine-tuned'}                    # short names in the legends
+F20_NAMES = {'U-Net': 'U-Net trained on WWLLN', 'U-Net, trained on ILDN': 'U-Net trained on ILDN',
+             'U-Net, fine-tuned on ILDN': 'U-Net fine-tuned on ILDN'}     # names in the legend, as in the text
 
 
 def F20_ildn_roc_pr(D):
@@ -55,21 +55,24 @@ def F20_ildn_roc_pr(D):
     rc = {'font.family': serif, 'mathtext.fontset': 'stix', 'font.size': 9, 'axes.labelsize': 9,
           'xtick.labelsize': 8.5, 'ytick.labelsize': 8.5, 'legend.fontsize': 8, 'axes.titlesize': 9.5}
     with plt.rc_context(rc):
-        fig, (ax, bx) = plt.subplots(1, 2, figsize=(W2, 3.3), gridspec_kw={'wspace': 0.3})
-        ax.plot([0, 1], [0, 1], color='0.6', ls='--', lw=0.8, zorder=1)
+        fig, (ax, bx) = plt.subplots(1, 2, figsize=(W2, 4.1), gridspec_kw={'wspace': 0.3})
+        fig.subplots_adjust(bottom=0.27)
+        ax.plot([0, 1], [0, 1], color='0.6', ls='--', lw=0.8, zorder=1, label='No skill (a)')
         for name, (fpr, tpr, rec, prec, col) in curves.items():
             short = F20_NAMES.get(name, name)
             ax.plot(*_thin(fpr, tpr, F16_POINTS), color=col, lw=1.5, zorder=2,
-                    label=f"{short} ({res[name]['roc_auc']:.2f})")
-            bx.plot(*_thin(rec, prec, F16_POINTS), color=col, lw=1.5, zorder=2,
-                    label=f"{short} ({res[name]['pr_auc']:.2f})")
-        bx.axhline(rate, color='0.6', ls=':', lw=1.0, zorder=1, label=f'Random ({rate:.2f})')
+                    label=f"{short}: ROC-AUC {res[name]['roc_auc']:.2f}, PR-AUC {res[name]['pr_auc']:.2f}")
+            bx.plot(*_thin(rec, prec, F16_POINTS), color=col, lw=1.5, zorder=2)
+        rnd = bx.axhline(rate, color='0.6', ls=':', lw=1.0, zorder=1)
         ax.set_xlim(0, 1); ax.set_ylim(0, 1.0); bx.set_xlim(0, 1); bx.set_ylim(0, 1.0)
         ax.set_xlabel('False-alarm rate'); ax.set_ylabel('Hit rate (POD)')
         bx.set_xlabel('Recall (POD)'); bx.set_ylabel('Precision (1 − FAR)')
         ax.set_title('(a) ROC curve against ILDN', pad=4); bx.set_title('(b) Precision–recall curve against ILDN', pad=4)
-        ax.legend(loc='lower right', title='ROC-AUC', framealpha=0.9, title_fontsize=8)
-        bx.legend(loc='upper right', title='PR-AUC', framealpha=0.9, title_fontsize=8)
+        # one legend for both panels, under them, so that no curve is hidden
+        h, l = ax.get_legend_handles_labels()
+        h = h[1:] + [h[0], rnd]; l = l[1:] + [l[0], f'Random guess, the event rate (b): {rate:.2f}']
+        fig.legend(h, l, loc='lower center', bbox_to_anchor=(0.5, 0.0), ncol=2, frameon=False, fontsize=8,
+                   handlelength=2.2, columnspacing=2.0)
         for a_ in (ax, bx):
             a_.set_aspect('equal')
             a_.grid(True, ls='--', color='0.88', lw=0.6, zorder=0); a_.set_axisbelow(True)
@@ -82,9 +85,8 @@ def F20_ildn_roc_pr(D):
          "each model's expected number of strokes before calibration (quantile mapping does not change the ranking). "
          "(a) ROC curve: hit rate against false-alarm rate (false alarms divided by all cells without lightning); "
          "dashed: no skill. (b) Precision–recall curve; dotted: the event rate, the precision of a random guess. "
-         "U-Net (WWLLN): trained on WWLLN; U-Net (ILDN): trained on ILDN only; Fine-tuned: the U-Net trained on "
-         "WWLLN, trained further on ILDN; climatology: the ILDN mean of the same calendar month. Areas under the "
-         "curves: " + '; '.join(f"{F20_NAMES.get(n, n)} ROC-AUC {v['roc_auc']:.3f}, PR-AUC {v['pr_auc']:.3f}"
+         "Areas under the curves in the legend. The fine-tuned U-Net is the U-Net trained on WWLLN, trained further "
+         "on ILDN; climatology: the ILDN mean of the same calendar month. Areas under the curves: " + '; '.join(f"{F20_NAMES.get(n, n)} ROC-AUC {v['roc_auc']:.3f}, PR-AUC {v['pr_auc']:.3f}"
                                  for n, v in res.items()) + ".")
 
 ITEM, make = 'F20', F20_ildn_roc_pr
