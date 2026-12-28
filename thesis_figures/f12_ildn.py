@@ -30,9 +30,10 @@ F12_ILDN_FILL = '#C4C4C4'               # ILDN in the strips: a light grey area,
 F12_TITLES = {'U-Net': 'U-Net trained on WWLLN', 'U-Net, fine-tuned on ILDN': 'U-Net fine-tuned on ILDN'}
 F12_CMAP = 'rainbow'                    # as Figure 1
 F12_FONTS = ['Times New Roman', 'Times', 'Liberation Serif', 'Nimbus Roman', 'STIXGeneral']
-# map layout (inches): each statistic (mean, standard deviation) in one row of maps, its colour bar under the row
+# map layout (inches): each statistic (mean, standard deviation) in one row of maps, its colour bar on the right
 F12_LEFT, F12_GAP_X, F12_RIGHT = 0.42, 0.09, 0.05     # left: the latitude labels of the first map
-F12_TITLE_H, F12_TICK_H, F12_CBAR_H, F12_ROW_GAP = 0.22, 0.24, 0.62, 0.12
+F12_TITLE_H, F12_TICK_H, F12_ROW_GAP = 0.22, 0.24, 0.10
+F12_CBAR_GAP, F12_CBAR_W, F12_CBAR_LABELS = 0.08, 0.11, 0.78   # colour bar right of each row, and room for its labels
 F12_MAP_TITLES = {'U-Net': 'U-Net', 'U-Net, fine-tuned on ILDN': 'Fine-tuned U-Net'}   # short: the maps are narrow
 F12_RC = {'font.size': 8.5, 'axes.titlesize': 8.5, 'xtick.labelsize': 7.5, 'ytick.labelsize': 7.5,
           'legend.fontsize': 7.5, 'axes.labelsize': 8.5, 'mathtext.fontset': 'stix'}
@@ -53,8 +54,8 @@ def _decades(stack, lo_pct=2):
 
 
 def _map_row(fig, W, H, y_top, c, maps, stat, letters, norm, cmap, blat, blon, ext, mw, h, cb_label):
-    """One row of maps (one statistic) with its horizontal colour bar under it. y_top: inches from the top of the
-    figure. Returns the y of the bottom of the row (colour bar included)."""
+    """One row of maps (one statistic) with its colour bar on the right, as tall as the maps. y_top: inches from
+    the top of the figure. Returns the y of the bottom of the row (tick labels included)."""
     im = None
     y = y_top + F12_TITLE_H
     for k, n in enumerate(maps):
@@ -65,18 +66,15 @@ def _map_row(fig, W, H, y_top, c, maps, stat, letters, norm, cmap, blat, blon, e
                       lats=blat, lons=blon, ticks=(True, k == 0))
         ax.tick_params(labelsize=7, length=2.5)
         ax.set_title(f"({letters[k]}) {F12_MAP_TITLES.get(n, n)}", fontsize=8.5, loc='left', pad=3)
-    y += h + F12_TICK_H
     span = len(maps) * mw + (len(maps) - 1) * F12_GAP_X
-    cw, ch = 0.5 * span, 0.11
-    cax = fig.add_axes([(F12_LEFT + (span - cw) / 2) / W, 1 - (y + 0.22 + ch) / H, cw / W, ch / H])
-    cb = fig.colorbar(im, cax=cax, orientation='horizontal', extend='both')
-    cb.ax.xaxis.set_major_locator(mticker.LogLocator(base=10))
-    cb.ax.xaxis.set_minor_locator(mticker.LogLocator(base=10, subs=np.arange(2, 10)))
-    cb.ax.xaxis.set_minor_formatter(mticker.NullFormatter())
-    cb.ax.tick_params(labelsize=7.5)
-    cb.set_label(cb_label, fontsize=8.5, labelpad=3)
-    cb.ax.xaxis.set_label_position('top')
-    return y + F12_CBAR_H
+    cax = fig.add_axes([(F12_LEFT + span + F12_CBAR_GAP) / W, 1 - (y + h) / H, F12_CBAR_W / W, h / H])
+    cb = fig.colorbar(im, cax=cax, extend='both')
+    cb.ax.yaxis.set_major_locator(mticker.LogLocator(base=10))
+    cb.ax.yaxis.set_minor_locator(mticker.LogLocator(base=10, subs=np.arange(2, 10)))
+    cb.ax.yaxis.set_minor_formatter(mticker.NullFormatter())
+    cb.ax.tick_params(labelsize=7)
+    cb.set_label(cb_label, fontsize=7.5, labelpad=3)
+    return y + h + F12_TICK_H
 
 
 def F12_ildn(D):
@@ -95,9 +93,9 @@ def F12_ildn(D):
     norm_s = mcolors.LogNorm(*_decades(std.values()))
     ext = [blon.min() - 0.125, blon.max() + 0.125, blat.min() - 0.125, blat.max() + 0.125]
     W = W2
-    mw = (W - F12_LEFT - (len(maps) - 1) * F12_GAP_X - F12_RIGHT) / len(maps)
+    mw = (W - F12_LEFT - (len(maps) - 1) * F12_GAP_X - F12_CBAR_GAP - F12_CBAR_W - F12_CBAR_LABELS) / len(maps)
     h = mw * (ext[3] - ext[2]) / (ext[1] - ext[0])                   # equal degrees, as the map projection
-    row = F12_TITLE_H + h + F12_TICK_H + F12_CBAR_H
+    row = F12_TITLE_H + h + F12_TICK_H
     H = 2 * row + F12_ROW_GAP
     serif = next((f for f in F12_FONTS if f in {x.name for x in font_manager.fontManager.ttflist}), 'STIXGeneral')
     L = 'abcdefghijklmnop'
@@ -105,9 +103,9 @@ def F12_ildn(D):
         # ── the maps: means (a)–(e) in the first row, standard deviations (f)–(j) in the second ──
         fig = plt.figure(figsize=(W, H))
         y = _map_row(fig, W, H, 0.0, c, maps, mean, L[:len(maps)], norm_m, cmap, blat, blon, ext, mw, h,
-                     f'Mean ({DENSITY_LABEL})')
+                     f'Mean\n({DENSITY_LABEL})')
         _map_row(fig, W, H, y + F12_ROW_GAP, c, maps, std, L[len(maps):2 * len(maps)], norm_s, cmap, blat, blon,
-                 ext, mw, h, f'Standard deviation ({DENSITY_LABEL})')
+                 ext, mw, h, f'Standard deviation\n({DENSITY_LABEL})')
     per = r['period_common'] if 'common' in r['scores'] else r['period']
     per = '; '.join(p for p in per.split('; ') if int(p[-4:]) in ildn_test_years(c))
     a, e, f_, j = L[0], L[len(maps) - 1], L[len(maps)], L[2 * len(maps) - 1]
