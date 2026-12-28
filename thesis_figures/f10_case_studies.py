@@ -55,7 +55,7 @@ F10_ZOOM_PAD = 3                        # cells of margin around the lightning
 F10_ZOOM_ASPECT = 1.6                   # width / height of every map (degrees), when zoomed
 F10_ZOOM_MIN_LAT = 6.0                  # the smallest latitude span shown (degrees)
 F10_PARTS = True                        # True: one figure per case, (a) weak, (b) regular, (c) extreme,
-                                        # each with its three maps of the whole domain, two per row
+                                        # each with its three maps of the whole domain in one row
 
 _SEASON = {12: 'DJF', 1: 'DJF', 2: 'DJF', 3: 'MAM', 4: 'MAM', 5: 'MAM', 6: 'JJA', 7: 'JJA', 8: 'JJA',
            9: 'SON', 10: 'SON', 11: 'SON'}
@@ -168,8 +168,8 @@ def _cases_figure_zoom(D, c, idx, name, caption, row_labels=None, cmap=None, den
 
 
 def _cases_parts(D, c, idx, labels, name, caption, cmap=None, density=True):
-    """one figure per case ((a), (b), (c) …): WWLLN and the U-Net in the first row, CAPE × P and the colour bar in
-    the second, every map of the whole domain; one colour scale for all the parts, as common._cases_figure"""
+    """one figure per case ((a), (b), (c) …): WWLLN, the U-Net and CAPE × P in one row, maps of the whole domain,
+    the colour bar on the right; one colour scale for all the parts, as common._cases_figure"""
     cols = [('WWLLN (observed)', c['obs'])] + [(n, c['M'][n]) for n in ['U-Net', 'CAPE × P'] if n in c['M']]
     lats, lons = c['lats'], c['lons']
     ext = [lons.min() - 0.125, lons.max() + 0.125, lats.min() - 0.125, lats.max() + 0.125]
@@ -180,37 +180,37 @@ def _cases_parts(D, c, idx, labels, name, caption, cmap=None, density=True):
     if density:
         lo = 10.0 ** np.floor(np.log10(vals.min())) if len(vals) else 1.0
         hi = 10.0 ** np.ceil(np.log10(np.percentile(vals, 99))) if len(vals) else 10.0
-        norm = mcolors.LogNorm(vmin=lo, vmax=max(hi, lo * 10)); label = 'Stroke density (strokes km$^{-2}$ yr$^{-1}$)'
+        norm = mcolors.LogNorm(vmin=lo, vmax=max(hi, lo * 10)); label = 'strokes km$^{-2}$ yr$^{-1}$'
     else:
         norm = mcolors.LogNorm(vmin=THR, vmax=max(np.percentile(vals, 99) if len(vals) else 10, THR * 2))
         label = f'Strokes per cell per {D.agg} h'
     fss = {n: fss_series(c['obs'], m) for n, m in cols[1:]}
-    L0, GX, R0, TOP, TT, TK = 0.45, 0.14, 0.05, 0.20, 0.26, 0.26
-    mw = (W2 - L0 - GX - R0) / 2
+    L0, GX, CG, CW, CL, TOP, TT, TK = 0.45, 0.08, 0.08, 0.12, 0.62, 0.22, 0.24, 0.26
+    mw = (W2 - L0 - (len(cols) - 1) * GX - CG - CW - CL) / len(cols)      # the maps in one row, colour bar right
     mh = mw * (ext[3] - ext[2]) / (ext[1] - ext[0])
-    W, H = W2, TOP + 2 * (TT + mh) + TK
+    W, H = W2, TOP + TT + mh + TK
     kw = {'projection': PROJ} if PROJ is not None else {}
     for r, t in enumerate(idx):
         fig = plt.figure(figsize=(W, H))
         when = pd.Timestamp(c['times'][t]).strftime('%d %B %Y, %H UTC')
-        fig.text(L0 / W, 1 - 0.06 / H, f"({'abcdefgh'[r]}) {labels[r]} window: {when}", fontsize=10.5,
+        fig.text(L0 / W, 1 - 0.04 / H, f"({'abcdefgh'[r]}) {labels[r]} window: {when}", fontsize=10.5,
                  fontweight='bold', ha='left', va='top')
-        im = None
+        im, y = None, TOP + TT
         for j, (n, arr) in enumerate(cols):
-            row, col = divmod(j, 2)
-            x, y = L0 + col * (mw + GX), TOP + row * (TT + mh) + TT
+            x = L0 + j * (mw + GX)
             ax = fig.add_axes([x / W, 1 - (y + mh) / H, mw / W, mh / H], **kw)
-            im = draw_map(ax, c, shown(arr, t), cm, norm, extent=ext, ticks=(row == 1 or j + 2 >= len(cols), col == 0))
-            ax.tick_params(labelsize=7.5, length=2.5)
-            ax.set_title(n if j == 0 else f"{n}: FSS {fmt(fss[n][t])}", fontsize=9, loc='left', pad=3)
-        # the colour bar, horizontal, in the free slot right of CAPE × P
-        x, y = L0 + mw + GX, TOP + TT + mh + TT
-        cax = fig.add_axes([(x + 0.12 * mw) / W, 1 - (y + 0.55 * mh) / H, 0.76 * mw / W, 0.11 / H])
-        cb = fig.colorbar(im, cax=cax, orientation='horizontal', extend='max')
+            im = draw_map(ax, c, shown(arr, t), cm, norm, extent=ext, ticks=(True, j == 0))
+            ax.xaxis.set_major_locator(mticker.MultipleLocator(10)) if PROJ is None else None
+            if PROJ is not None:
+                ax.set_xticks([10, 20, 30], crs=PROJ)
+            ax.tick_params(labelsize=7, length=2.5)
+            ax.set_title(n if j == 0 else f"{n}: FSS {fmt(fss[n][t])}", fontsize=8.5, loc='left', pad=3)
+        # the colour bar, vertical, right of the maps and as tall as them
+        cax = fig.add_axes([(L0 + len(cols) * mw + (len(cols) - 1) * GX + CG) / W, 1 - (y + mh) / H, CW / W, mh / H])
+        cb = fig.colorbar(im, cax=cax, extend='max')
         if density:
             cb.set_ticks([10.0 ** k for k in range(int(np.log10(norm.vmin)), int(np.log10(norm.vmax)) + 1)])
-        cb.set_label(label, fontsize=8.5); cb.ax.tick_params(labelsize=7.5)
-        cb.ax.xaxis.set_label_position('top')
+        cb.set_label(label, fontsize=7.5); cb.ax.tick_params(labelsize=7)
         save(fig, f"{name}_{'abcdefgh'[r]}", caption if r == 0 else f"Figure {name}, continued: part ({'abcdefgh'[r]}).")
 
 
