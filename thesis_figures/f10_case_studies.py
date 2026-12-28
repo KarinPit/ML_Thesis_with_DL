@@ -49,11 +49,13 @@ F10_FONTS = ['Times New Roman', 'Times', 'Liberation Serif', 'Nimbus Roman', 'ST
 F10_CMAP = F1_CMAP                      # colour map of Figure 1 (rainbow)
 F10_DENSITY = True                      # True: strokes km⁻² yr⁻¹ as Figure 1; False: strokes per cell per window
 F10_HIST = False                        # True: the score of all candidate windows under the maps, cases marked
-F10_ZOOM = True                         # True: each row zoomed to the cells with ≥ 1 stroke in any of its
+F10_ZOOM = False                        # True: each row zoomed to the cells with ≥ 1 stroke in any of its
                                         # three maps (+ F10_ZOOM_PAD cells), so the maps are larger
 F10_ZOOM_PAD = 3                        # cells of margin around the lightning
 F10_ZOOM_ASPECT = 1.6                   # width / height of every map (degrees), when zoomed
 F10_ZOOM_MIN_LAT = 6.0                  # the smallest latitude span shown (degrees)
+F10_PARTS = True                        # True: one figure per case, (a) weak, (b) regular, (c) extreme,
+                                        # each with its three maps of the whole domain, two per row
 
 _SEASON = {12: 'DJF', 1: 'DJF', 2: 'DJF', 3: 'MAM', 4: 'MAM', 5: 'MAM', 6: 'JJA', 7: 'JJA', 8: 'JJA',
            9: 'SON', 10: 'SON', 11: 'SON'}
@@ -165,6 +167,53 @@ def _cases_figure_zoom(D, c, idx, name, caption, row_labels=None, cmap=None, den
     save(fig, name, caption)
 
 
+def _cases_parts(D, c, idx, labels, name, caption, cmap=None, density=True):
+    """one figure per case ((a), (b), (c) …): WWLLN and the U-Net in the first row, CAPE × P and the colour bar in
+    the second, every map of the whole domain; one colour scale for all the parts, as common._cases_figure"""
+    cols = [('WWLLN (observed)', c['obs'])] + [(n, c['M'][n]) for n in ['U-Net', 'CAPE × P'] if n in c['M']]
+    lats, lons = c['lats'], c['lons']
+    ext = [lons.min() - 0.125, lons.max() + 0.125, lats.min() - 0.125, lats.max() + 0.125]
+    cm = plt.get_cmap(cmap or F10_CMAP).copy(); cm.set_bad('white'); cm.set_under('white')
+    conv = c['to_density'] if density else (lambda m: m)
+    shown = lambda arr, t: np.where(arr[t] >= THR, conv(arr[t]), np.nan)
+    vals = np.concatenate([shown(c['obs'], t).ravel() for t in idx]); vals = vals[np.isfinite(vals)]
+    if density:
+        lo = 10.0 ** np.floor(np.log10(vals.min())) if len(vals) else 1.0
+        hi = 10.0 ** np.ceil(np.log10(np.percentile(vals, 99))) if len(vals) else 10.0
+        norm = mcolors.LogNorm(vmin=lo, vmax=max(hi, lo * 10)); label = 'Stroke density (strokes km$^{-2}$ yr$^{-1}$)'
+    else:
+        norm = mcolors.LogNorm(vmin=THR, vmax=max(np.percentile(vals, 99) if len(vals) else 10, THR * 2))
+        label = f'Strokes per cell per {D.agg} h'
+    fss = {n: fss_series(c['obs'], m) for n, m in cols[1:]}
+    L0, GX, R0, TOP, TT, TK = 0.45, 0.14, 0.05, 0.20, 0.26, 0.26
+    mw = (W2 - L0 - GX - R0) / 2
+    mh = mw * (ext[3] - ext[2]) / (ext[1] - ext[0])
+    W, H = W2, TOP + 2 * (TT + mh) + TK
+    kw = {'projection': PROJ} if PROJ is not None else {}
+    for r, t in enumerate(idx):
+        fig = plt.figure(figsize=(W, H))
+        when = pd.Timestamp(c['times'][t]).strftime('%d %B %Y, %H UTC')
+        fig.text(L0 / W, 1 - 0.06 / H, f"({'abcdefgh'[r]}) {labels[r]} window: {when}", fontsize=10.5,
+                 fontweight='bold', ha='left', va='top')
+        im = None
+        for j, (n, arr) in enumerate(cols):
+            row, col = divmod(j, 2)
+            x, y = L0 + col * (mw + GX), TOP + row * (TT + mh) + TT
+            ax = fig.add_axes([x / W, 1 - (y + mh) / H, mw / W, mh / H], **kw)
+            im = draw_map(ax, c, shown(arr, t), cm, norm, extent=ext, ticks=(row == 1 or j + 2 >= len(cols), col == 0))
+            ax.tick_params(labelsize=7.5, length=2.5)
+            ax.set_title(n if j == 0 else f"{n}: FSS {fmt(fss[n][t])}", fontsize=9, loc='left', pad=3)
+        # the colour bar, horizontal, in the free slot right of CAPE × P
+        x, y = L0 + mw + GX, TOP + TT + mh + TT
+        cax = fig.add_axes([(x + 0.12 * mw) / W, 1 - (y + 0.55 * mh) / H, 0.76 * mw / W, 0.11 / H])
+        cb = fig.colorbar(im, cax=cax, orientation='horizontal', extend='max')
+        if density:
+            cb.set_ticks([10.0 ** k for k in range(int(np.log10(norm.vmin)), int(np.log10(norm.vmax)) + 1)])
+        cb.set_label(label, fontsize=8.5); cb.ax.tick_params(labelsize=7.5)
+        cb.ax.xaxis.set_label_position('top')
+        save(fig, f"{name}_{'abcdefgh'[r]}", caption if r == 0 else f"Figure {name}, continued: part ({'abcdefgh'[r]}).")
+
+
 def _ord(n):
     n = int(n)
     return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
@@ -209,12 +258,15 @@ def _by_intensity(D, c, tot, fss, fss_cp):
                    "CAPE × P)")
     NUMBERS['F10'] = num
     with plt.rc_context({'font.family': _serif(), 'mathtext.fontset': 'stix'}):
-        _cases_figure_zoom(D, c, np.array(idx), 'F10_case_studies',
+        (lambda *a, **k: _cases_parts(*a[:3], labels, *a[3:], cmap=k.get('cmap'), density=k.get('density', True))
+         if F10_PARTS else _cases_figure_zoom)(D, c, np.array(idx), 'F10_case_studies',
                       "Case studies: one window drawn at random (fixed random seed) from each of three classes of "
                       f"lightning activity in the test year, defined by the number of WWLLN strokes observed in the "
                       f"domain among the {len(has)} test windows with lightning: " + '; '.join(cap) + ". The "
-                      "selection does not use any model score. Columns: WWLLN observations, the U-Net and CAPE × P "
-                      "(both calibrated, as scored), " + _units_txt(D) + "FSS (3 × 3 cells, whole domain) in each panel title."
+                      "selection does not use any model score. "
+                      + ("(a) weak, (b) regular, (c) extreme: in each, maps of the whole domain of " if F10_PARTS
+                         else "Columns: ") + "WWLLN observations, the U-Net and CAPE × P "
+                      "(both calibrated, as scored), " + _units_txt(D) + "FSS (3 × 3 cells) in each panel title."
                       + (f" Each row is zoomed to the cells with at least {THR:g} stroke in any of its three maps, plus "
                          f"{F10_ZOOM_PAD} cells around them." if F10_ZOOM else ""),
                       row_labels=labels, cmap=F10_CMAP, density=F10_DENSITY)

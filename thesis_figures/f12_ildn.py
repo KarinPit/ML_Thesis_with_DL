@@ -30,10 +30,10 @@ F12_ILDN_FILL = '#C4C4C4'               # ILDN in the strips: a light grey area,
 F12_TITLES = {'U-Net': 'U-Net trained on WWLLN', 'U-Net, fine-tuned on ILDN': 'U-Net fine-tuned on ILDN'}
 F12_CMAP = 'rainbow'                    # as Figure 1
 F12_FONTS = ['Times New Roman', 'Times', 'Liberation Serif', 'Nimbus Roman', 'STIXGeneral']
-# map layout (inches): 3 maps per row; the slot after the last map of each half holds its colour bar
-F12_NCOL, F12_MAP_W = 3, 1.90
-F12_LEFT, F12_GAP_X, F12_RIGHT = 0.80, 0.10, 0.08     # left: latitude labels and the 'Mean' / 'Standard deviation'
-F12_TITLE_H, F12_TICK_H, F12_HALF_GAP = 0.22, 0.24, 0.06
+# map layout (inches): each statistic (mean, standard deviation) in one row of maps, its colour bar under the row
+F12_LEFT, F12_GAP_X, F12_RIGHT = 0.42, 0.09, 0.05     # left: the latitude labels of the first map
+F12_TITLE_H, F12_TICK_H, F12_CBAR_H, F12_ROW_GAP = 0.22, 0.24, 0.62, 0.12
+F12_MAP_TITLES = {'U-Net': 'U-Net', 'U-Net, fine-tuned on ILDN': 'Fine-tuned U-Net'}   # short: the maps are narrow
 F12_RC = {'font.size': 8.5, 'axes.titlesize': 8.5, 'xtick.labelsize': 7.5, 'ytick.labelsize': 7.5,
           'legend.fontsize': 7.5, 'axes.labelsize': 8.5, 'mathtext.fontset': 'stix'}
 DENSITY_LABEL = 'strokes km$^{-2}$ yr$^{-1}$'
@@ -52,34 +52,23 @@ def _decades(stack, lo_pct=2):
     return (10.0 ** np.floor(np.log10(np.percentile(pos, lo_pct))), 10.0 ** np.ceil(np.log10(pos.max())))
 
 
-def _map_half(fig, W, H, y_top, c, maps, stat, letters, norm, cmap, blat, blon, ext, h, side_label, cb_label):
-    """One half of the map figure: the maps of `maps` in rows of F12_NCOL, the colour bar in the next free slot.
-    y_top: inches from the top of the figure to the top of this half. Returns the y (inches from the top) of its
-    bottom edge."""
-    nrow = int(np.ceil((len(maps) + 1) / F12_NCOL))
-    last_in_col = {}
-    for k in range(len(maps)):
-        last_in_col[k % F12_NCOL] = k
+def _map_row(fig, W, H, y_top, c, maps, stat, letters, norm, cmap, blat, blon, ext, mw, h, cb_label):
+    """One row of maps (one statistic) with its horizontal colour bar under it. y_top: inches from the top of the
+    figure. Returns the y of the bottom of the row (colour bar included)."""
     im = None
+    y = y_top + F12_TITLE_H
     for k, n in enumerate(maps):
-        row, col = divmod(k, F12_NCOL)
-        x = F12_LEFT + col * (F12_MAP_W + F12_GAP_X)
-        y = y_top + F12_TITLE_H + row * (F12_TITLE_H + h)
-        rect = [x / W, 1 - (y + h) / H, F12_MAP_W / W, h / H]
+        x = F12_LEFT + k * (mw + F12_GAP_X)
+        rect = [x / W, 1 - (y + h) / H, mw / W, h / H]
         ax = fig.add_axes(rect, projection=PROJ) if PROJ is not None else fig.add_axes(rect)
         im = draw_map(ax, c, np.ma.masked_invalid(np.where(stat[n] > 0, stat[n], np.nan)), cmap, norm, extent=ext,
-                      lats=blat, lons=blon, ticks=(last_in_col[col] == k, col == 0))
-        ax.tick_params(labelsize=7.5, length=2.5)
-        if last_in_col[col] != k:
-            ax.set_xticklabels([])
-        ax.set_title(f"({letters[k]}) {F12_TITLES.get(n, n)}", fontsize=8.5, loc='left', pad=3)
-    # the colour bar: horizontal, in the slot after the last map
-    k = len(maps)
-    row, col = divmod(k, F12_NCOL)
-    x = F12_LEFT + col * (F12_MAP_W + F12_GAP_X)
-    y = y_top + F12_TITLE_H + row * (F12_TITLE_H + h)
-    cw, ch = 0.80 * F12_MAP_W, 0.11
-    cax = fig.add_axes([(x + 0.1 * F12_MAP_W) / W, 1 - (y + 0.5 * h + ch / 2) / H, cw / W, ch / H])
+                      lats=blat, lons=blon, ticks=(True, k == 0))
+        ax.tick_params(labelsize=7, length=2.5)
+        ax.set_title(f"({letters[k]}) {F12_MAP_TITLES.get(n, n)}", fontsize=8.5, loc='left', pad=3)
+    y += h + F12_TICK_H
+    span = len(maps) * mw + (len(maps) - 1) * F12_GAP_X
+    cw, ch = 0.5 * span, 0.11
+    cax = fig.add_axes([(F12_LEFT + (span - cw) / 2) / W, 1 - (y + 0.22 + ch) / H, cw / W, ch / H])
     cb = fig.colorbar(im, cax=cax, orientation='horizontal', extend='both')
     cb.ax.xaxis.set_major_locator(mticker.LogLocator(base=10))
     cb.ax.xaxis.set_minor_locator(mticker.LogLocator(base=10, subs=np.arange(2, 10)))
@@ -87,11 +76,7 @@ def _map_half(fig, W, H, y_top, c, maps, stat, letters, norm, cmap, blat, blon, 
     cb.ax.tick_params(labelsize=7.5)
     cb.set_label(cb_label, fontsize=8.5, labelpad=3)
     cb.ax.xaxis.set_label_position('top')
-    bottom = y_top + F12_TITLE_H + (nrow - 1) * (F12_TITLE_H + h) + h
-    # the name of the half, rotated, left of the latitude labels
-    fig.text(0.12 / W, 1 - (y_top + F12_TITLE_H + (bottom - y_top - F12_TITLE_H) / 2) / H, side_label,
-             rotation=90, ha='left', va='center', fontsize=9.5, fontweight='bold')
-    return bottom + F12_TICK_H
+    return y + F12_CBAR_H
 
 
 def F12_ildn(D):
@@ -109,20 +94,20 @@ def F12_ildn(D):
     norm_m = mcolors.LogNorm(*_decades(mean.values()))
     norm_s = mcolors.LogNorm(*_decades(std.values()))
     ext = [blon.min() - 0.125, blon.max() + 0.125, blat.min() - 0.125, blat.max() + 0.125]
-    h = F12_MAP_W * (ext[3] - ext[2]) / (ext[1] - ext[0])            # equal degrees, as the map projection
-    nrow = int(np.ceil((len(maps) + 1) / F12_NCOL))
-    half = F12_TITLE_H + nrow * h + (nrow - 1) * F12_TITLE_H + F12_TICK_H
-    W = F12_LEFT + F12_NCOL * F12_MAP_W + (F12_NCOL - 1) * F12_GAP_X + F12_RIGHT
-    H = 2 * half + F12_HALF_GAP + 0.05
+    W = W2
+    mw = (W - F12_LEFT - (len(maps) - 1) * F12_GAP_X - F12_RIGHT) / len(maps)
+    h = mw * (ext[3] - ext[2]) / (ext[1] - ext[0])                   # equal degrees, as the map projection
+    row = F12_TITLE_H + h + F12_TICK_H + F12_CBAR_H
+    H = 2 * row + F12_ROW_GAP
     serif = next((f for f in F12_FONTS if f in {x.name for x in font_manager.fontManager.ttflist}), 'STIXGeneral')
     L = 'abcdefghijklmnop'
     with plt.rc_context({'font.family': serif, **F12_RC}):
-        # ── the maps: means (a)–(e), standard deviations (f)–(j) ──
+        # ── the maps: means (a)–(e) in the first row, standard deviations (f)–(j) in the second ──
         fig = plt.figure(figsize=(W, H))
-        y = _map_half(fig, W, H, 0.0, c, maps, mean, L[:len(maps)], norm_m, cmap, blat, blon, ext, h,
-                      'Mean', f'Mean ({DENSITY_LABEL})')
-        _map_half(fig, W, H, y + F12_HALF_GAP, c, maps, std, L[len(maps):2 * len(maps)], norm_s, cmap, blat, blon,
-                  ext, h, 'Standard deviation', f'Standard deviation ({DENSITY_LABEL})')
+        y = _map_row(fig, W, H, 0.0, c, maps, mean, L[:len(maps)], norm_m, cmap, blat, blon, ext, mw, h,
+                     f'Mean ({DENSITY_LABEL})')
+        _map_row(fig, W, H, y + F12_ROW_GAP, c, maps, std, L[len(maps):2 * len(maps)], norm_s, cmap, blat, blon,
+                 ext, mw, h, f'Standard deviation ({DENSITY_LABEL})')
     per = r['period_common'] if 'common' in r['scores'] else r['period']
     per = '; '.join(p for p in per.split('; ') if int(p[-4:]) in ildn_test_years(c))
     a, e, f_, j = L[0], L[len(maps) - 1], L[len(maps)], L[2 * len(maps) - 1]
