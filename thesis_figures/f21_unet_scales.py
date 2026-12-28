@@ -25,7 +25,7 @@ F21_SCALES = [(1, '#A9D18E'), (3, '#519F3E'), (5, '#1F5C14')]   # (window in cel
 
 
 def scale_label(s):
-    return f'{s} × {s} cells ({s * 0.25:g}°)'
+    return f'{s} × {s} cells'
 
 
 def bin_labels(bins):
