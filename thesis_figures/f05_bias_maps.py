@@ -22,7 +22,8 @@ from thesis_figures.f01_lightning_climatology import wwlln_climatology, decade_l
 F5_MODELS = [('Uncalibrated CAPE × P', 'RAW', 'CAPE × P'), ('Uncalibrated U-Net', 'RAW', 'U-Net'),
              ('Calibrated CAPE × P', 'M', 'CAPE × P'), ('Calibrated U-Net', 'M', 'U-Net')]
 F5_OBS_CMAP = 'rainbow'                 # as Jones et al. (and our Figure 1)
-F5_DIFF_CMAP = 'bwr'                    # red = too much, blue = too little
+F5_DIFF_CMAP = 'rainbow'                # the colour map of Figure 1 (red: too much, purple: too little; 0 is
+                                        # green). 'bwr': red = too much, blue = too little, white = 0
 F5_DIFF_LIMIT = 1.0                     # ± colour-scale limit (strokes km⁻² yr⁻¹); None = a round number from the data
 F5_OBS_LIMITS = 'F1'                    # observed panel, log scale: 'F1' = the same as Figure 1, or e.g. (1e-5, 1e1)
 F5_FONTS = ['Times New Roman', 'Times', 'Liberation Serif', 'Nimbus Roman', 'STIXGeneral']   # as Figure 7
@@ -80,23 +81,26 @@ def F5_bias_maps(D):
           'xtick.labelsize': 7.5, 'ytick.labelsize': 7.5}
     stats = {}
     with plt.rc_context(rc):
-        # five maps of one size, two per row: (a) top left; the slot to its right holds the two colour bars
+        # five maps of one size: (a) alone in the first row, (b)–(e) two per row; every colour bar on the right
         n = 1 + len(panels)
-        nrow = int(np.ceil(n / 2))
+        nrow = 1 + int(np.ceil((n - 1) / 2))
         asp = (lons.max() - lons.min() + 0.25) / (lats.max() - lats.min() + 0.25)
-        L0, GX, TT, TK, R0 = 0.45, 0.14, 0.27, 0.24, 0.05      # left, between columns, title, tick labels, right
-        mw = (W2 - L0 - GX - R0) / 2
+        L0, GX, TT, TK = 0.45, 0.12, 0.27, 0.24             # left, between columns, title, tick labels
+        CG, CW, CL = 0.08, 0.11, 0.72                       # colour bar: gap, width, room for its labels
+        mw = (W2 - L0 - GX - CG - CW - CL) / 2
         mh = mw / asp
-        W, H = W2, nrow * (TT + mh) + TK
+        W, H = W2, nrow * (TT + mh) + 2 * TK + 0.05          # tick labels under (a) and under the last row
         fig = plt.figure(figsize=(W, H))
-        pos = lambda i: (i // 2, i % 2) if i == 0 else ((i + 1) // 2, (i + 1) % 2)     # (row, column)
-        rect = lambda r, k: [(L0 + k * (mw + GX)) / W, (H - (r + 1) * (TT + mh)) / H, mw / W, mh / H]
+        x_a = L0 + (mw + GX) / 2                             # (a) centred over the two columns
+        pos = lambda i: (0, None) if i == 0 else ((i + 1) // 2, (i + 1) % 2)     # (row, column)
+        top = lambda r: H - (r + 1) * (TT + mh) - (TK if r else 0)   # bottom of the maps of row r (inches)
         kw = {'projection': PROJ} if PROJ is not None else {}
         im_obs = im_diff = None
         for i in range(n):
             r, k = pos(i)
-            ax = fig.add_axes(rect(r, k), **kw)
-            ticks = (r == nrow - 1, k == 0)
+            x = x_a if i == 0 else L0 + k * (mw + GX)
+            ax = fig.add_axes([x / W, top(r) / H, mw / W, mh / H], **kw)
+            ticks = (r == nrow - 1 or i == 0, k == 0 or i == 0)
             if i == 0:
                 lims = decade_limits(wwlln_climatology(c)[0]) if F5_OBS_LIMITS == 'F1' else F5_OBS_LIMITS
                 norm = mcolors.LogNorm(*lims)
@@ -117,24 +121,22 @@ def F5_bias_maps(D):
                 stats[title] = {'mean_bias': float(np.mean(d)), 'mean_ratio': float(np.mean(pred) / max(np.mean(c['obs']), 1e-12)),
                                 'frac_significant': float(1 - ns.mean()), 'domains': _domain_bias(d, ~ns, c['lsm'])}
             ax.tick_params(labelsize=7.5)
-        # the two colour bars, horizontal, in the slot right of (a)
-        x0, y0 = L0 + mw + GX + 0.12 * mw, H - TT - mh
-        cw, ch = 0.76 * mw, 0.11
-        for j, (im, lab) in enumerate([(im_obs, '(a) Observed (strokes km$^{-2}$ yr$^{-1}$, log scale)'),
-                                       (im_diff, '(b)–(e) Model − observed (strokes km$^{-2}$ yr$^{-1}$)')]):
+        # the colour bars, vertical, on the right: (a) beside its map, (b)–(e) beside all their rows
+        bars = [(im_obs, x_a + mw + CG, top(0), mh, '(a) Observed\n(strokes km$^{-2}$ yr$^{-1}$)'),
+                (im_diff, L0 + 2 * mw + GX + CG, top(nrow - 1), top(1) + mh - top(nrow - 1),
+                 '(b)–(e) Model − observed (strokes km$^{-2}$ yr$^{-1}$)')]
+        for j, (im, x, y, hgt, lab) in enumerate(bars):
             if im is None:
                 continue
-            y = y0 + mh * (0.68 if j == 0 else 0.18)
-            cax = fig.add_axes([x0 / W, y / H, cw / W, ch / H])
-            cb = fig.colorbar(im, cax=cax, orientation='horizontal', extend='both')
+            cax = fig.add_axes([x / W, y / H, CW / W, hgt / H])
+            cb = fig.colorbar(im, cax=cax, extend='both')
             if j == 0:
                 cb.set_ticks([10.0 ** e for e in range(int(np.floor(np.log10(norm.vmin))),
                                                        int(np.ceil(np.log10(norm.vmax))) + 1)])
-            else:                                        # −1.00, −0.50 … 1.00
-                cb.set_ticks(np.round(np.linspace(-lim, lim, 5), 6))
-                cb.ax.xaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f'{v:.2f}'.replace('-', '−')))
+            else:                                        # −1.00, −0.75 … 1.00, as in Jones et al.
+                cb.set_ticks(np.round(np.linspace(-lim, lim, 9), 6))
+                cb.ax.yaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f'{v:.2f}'.replace('-', '−')))
             cb.set_label(lab, fontsize=8); cb.ax.tick_params(labelsize=7.5)
-            cb.ax.xaxis.set_label_position('top')
             cb.outline.set_linewidth(0.5)
     NUMBERS['F5'] = {**stats, 'colour_limit': float(lim)}
     print(f"\n  F5 bias by domain (strokes km⁻² yr⁻¹; land: land–sea mask ≥ {F5_LAND:g}):")
@@ -148,8 +150,9 @@ def F5_bias_maps(D):
          f"(a) Observed mean WWLLN stroke density in the test year{'s' if len(te) > 1 else ''} "
          f"{', '.join(map(str, te))} (strokes km⁻² yr⁻¹, log scale). "
          + ' '.join(f"({'abcdefgh'[i + 1]}) {t} minus observed." for i, (t, _) in enumerate(panels))
-         + f" Red: the model gives more lightning than observed; blue: less (linear scale, ±{lim:g} strokes km⁻² "
-         "yr⁻¹). Grey dots mark cells where the difference is not significant: its 95 % interval, from resampling "
+         + (f" Red: the model gives more lightning than observed; blue: less" if F5_DIFF_CMAP == 'bwr' else
+            f" Red: the model gives more lightning than observed; purple: less; green: about the same")
+         + f" (linear scale, ±{lim:g} strokes km⁻² yr⁻¹). Grey dots mark cells where the difference is not significant: its 95 % interval, from resampling "
          f"{BLOCK_DAYS}-day blocks of test windows, contains zero. Uncalibrated: the expected numbers of strokes (the "
          "U-Net's Poisson rate; CAPE × P with its constant fitted on the training years); calibrated: after quantile "
          "mapping, as scored. "
