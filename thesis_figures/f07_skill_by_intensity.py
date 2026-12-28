@@ -35,6 +35,7 @@ F7_UNITS = 'density'
 F7_BINS = [(1, 10), (10, 100), (100, 1000), (1000, np.inf)]   # in F7_UNITS; bins without events are left empty
 F7_FONTS = ['Times New Roman', 'Times', 'Liberation Serif', 'Nimbus Roman', 'STIXGeneral']   # first one found
 F7_SIZE = (W2, 6.0)
+F7_REF = 0.5                              # a dashed reference line at this score in both panels (None = none)
 
 
 def _serif():
@@ -90,6 +91,8 @@ def F7_intensity(D):
             sm = s.rolling(win, min_periods=max(win // 2, 1), center=True).mean()
             ax.plot(t, sm, color=colours[n], lw=1.2 if n in base else 1.6, label=n)
             res[(n, 'mean FSS')] = float(np.nanmean(s))
+        if F7_REF is not None:
+            ax.axhline(F7_REF, color='0.35', ls='--', lw=0.9, zorder=1)
         ax.set_ylim(0, 1); ax.set_xlim(t.min(), t.max())
         ax.set_ylabel('Fractions Skill Score (FSS)'); ax.set_xlabel('Date')
         ax.set_title(f'(a) FSS of each {agg}-h window, 3 × 3 cells ({F7_SMOOTH_DAYS}-day running mean)')
@@ -114,6 +117,8 @@ def F7_intensity(D):
                 labelled.add(n)
         bx.set_xticks(range(len(F7_BINS))); bx.set_xticklabels(labels)
         # (short labels: no need to tilt them)
+        if F7_REF is not None:
+            bx.axhline(F7_REF, color='0.35', ls='--', lw=0.9, zorder=2.5, label=f'Score = {F7_REF:g}')
         bx.set_ylim(0, 1); bx.set_xlim(-0.6, len(F7_BINS) - 0.4)
         bx.yaxis.grid(True, ls='--', color='0.75', lw=0.8, zorder=0); bx.set_axisbelow(True)
         bx.set_ylabel('Modified Fractions Skill Score (MFSS)')
@@ -139,6 +144,7 @@ def F7_intensity(D):
          f"windows and error bars 95 % intervals from resampling {BLOCK_DAYS}-day blocks. One stroke per cell per "
          f"{agg} h is about {dens:.1f} strokes km$^{{-2}}$ yr$^{{-1}}$ at {lat_mid:.0f}°N. CAPE × P is the R14 "
          "parameterization of Romps et al. (2014), calibrated like the U-Net."
+         + (f" Dashed line: a score of {F7_REF:g}." if F7_REF is not None else "")
          + (" Baselines: " + ' and '.join({'Climatology': "climatology (the training-year mean of the same "
             "calendar month in every cell, calibrated like the U-Net)", 'Persistence': "persistence (the observed "
             "lightning of the previous window)"}.get(n, n) for n in base) + "." if base else ""))

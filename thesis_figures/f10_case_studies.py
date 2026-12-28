@@ -49,6 +49,11 @@ F10_FONTS = ['Times New Roman', 'Times', 'Liberation Serif', 'Nimbus Roman', 'ST
 F10_CMAP = F1_CMAP                      # colour map of Figure 1 (rainbow)
 F10_DENSITY = True                      # True: strokes km⁻² yr⁻¹ as Figure 1; False: strokes per cell per window
 F10_HIST = False                        # True: the score of all candidate windows under the maps, cases marked
+F10_ZOOM = True                         # True: each row zoomed to the cells with ≥ 1 stroke in any of its
+                                        # three maps (+ F10_ZOOM_PAD cells), so the maps are larger
+F10_ZOOM_PAD = 3                        # cells of margin around the lightning
+F10_ZOOM_ASPECT = 1.6                   # width / height of every map (degrees), when zoomed
+F10_ZOOM_MIN_LAT = 6.0                  # the smallest latitude span shown (degrees)
 
 _SEASON = {12: 'DJF', 1: 'DJF', 2: 'DJF', 3: 'MAM', 4: 'MAM', 5: 'MAM', 6: 'JJA', 7: 'JJA', 8: 'JJA',
            9: 'SON', 10: 'SON', 11: 'SON'}
@@ -81,6 +86,83 @@ def _units_txt(D):
     return (f"as stroke density in strokes km⁻² yr⁻¹ (the window's count as a yearly rate, as in Figure 1; white: "
             f"fewer than {THR:g} stroke per cell). " if F10_DENSITY else
             f"in strokes per cell per {D.agg} h (white: < {THR:g}). ")
+
+
+def _zoom_box(mask, lats, lons):
+    """index ranges (rows, cols) around the True cells of mask, + F10_ZOOM_PAD cells, widened to F10_ZOOM_ASPECT
+    (never narrowed, so no cell of mask is cut off) and kept inside the domain"""
+    ny, nx = mask.shape
+    d = abs(float(np.diff(lats).mean()))
+    if not mask.any():
+        return (0, ny - 1), (0, nx - 1)
+    ii, jj = np.where(mask)
+    i0, i1 = max(ii.min() - F10_ZOOM_PAD, 0), min(ii.max() + F10_ZOOM_PAD, ny - 1)
+    j0, j1 = max(jj.min() - F10_ZOOM_PAD, 0), min(jj.max() + F10_ZOOM_PAD, nx - 1)
+
+    def grow(a0, a1, n, size):                      # widen [a0, a1] to `size` cells, centred, inside 0 … n − 1
+        size = min(max(size, a1 - a0 + 1), n)
+        extra = size - (a1 - a0 + 1)
+        a0 = max(a0 - extra // 2, 0); a1 = a0 + size - 1
+        if a1 > n - 1:
+            a1 = n - 1; a0 = a1 - size + 1
+        return a0, a1
+    for _ in range(2):                              # the latitude span, then the longitude span to match
+        i0, i1 = grow(i0, i1, ny, max(int(round(F10_ZOOM_MIN_LAT / d)) + 1, int(np.ceil((j1 - j0 + 1) / F10_ZOOM_ASPECT))))
+        j0, j1 = grow(j0, j1, nx, int(round((i1 - i0 + 1) * F10_ZOOM_ASPECT)))
+    return (i0, i1), (j0, j1)
+
+
+def _cases_figure_zoom(D, c, idx, name, caption, row_labels=None, cmap=None, density=True):
+    """as common._cases_figure (rows = windows, columns = WWLLN, U-Net, CAPE × P; white below THR strokes per
+    cell), but every row is zoomed to where any of its three maps has lightning, the maps are larger, and the
+    colour bar is under the maps. The FSS in the titles is that of the whole domain."""
+    cols = [('WWLLN', c['obs'])] + [(n, c['M'][n]) for n in ['U-Net', 'CAPE × P'] if n in c['M']]
+    lats, lons = c['lats'], c['lons']
+    cm = plt.get_cmap(cmap or F10_CMAP).copy(); cm.set_bad('white'); cm.set_under('white')
+    conv = c['to_density'] if density else (lambda m: m)
+    shown = lambda arr, t: np.where(arr[t] >= THR, conv(arr[t]), np.nan)
+    vals = np.concatenate([shown(c['obs'], t).ravel() for t in idx]); vals = vals[np.isfinite(vals)]
+    if density:
+        lo = 10.0 ** np.floor(np.log10(vals.min())) if len(vals) else 1.0
+        hi = 10.0 ** np.ceil(np.log10(np.percentile(vals, 99))) if len(vals) else 10.0
+        norm = mcolors.LogNorm(vmin=lo, vmax=max(hi, lo * 10)); label = 'strokes km$^{-2}$ yr$^{-1}$'
+    else:
+        norm = mcolors.LogNorm(vmin=THR, vmax=max(np.percentile(vals, 99) if len(vals) else 10, THR * 2))
+        label = f'strokes per cell per {D.agg} h'
+    fss = {n: fss_series(c['obs'], m) for n, m in cols[1:]}
+    L0, GX, TT, TK, R0 = 0.62, 0.08, 0.22, 0.26, 0.04
+    mw = (W2 - L0 - (len(cols) - 1) * GX - R0) / len(cols)
+    boxes = []
+    for t in idx:                                   # the extent of every row first: the row heights follow them
+        mask = np.any([arr[t] >= THR for _, arr in cols], axis=0)
+        (i0, i1), (j0, j1) = _zoom_box(mask, lats, lons) if F10_ZOOM else ((0, len(lats) - 1), (0, len(lons) - 1))
+        la, lo_ = lats[i0:i1 + 1], lons[j0:j1 + 1]
+        boxes.append([lo_.min() - 0.125, lo_.max() + 0.125, la.min() - 0.125, la.max() + 0.125])
+    mhs = [mw * (e[3] - e[2]) / (e[1] - e[0]) for e in boxes]
+    CB = 0.70                                       # space for the colour bar under the maps
+    W, H = W2, sum(TT + m + TK for m in mhs) + CB
+    fig = plt.figure(figsize=(W, H))
+    kw = {'projection': PROJ} if PROJ is not None else {}
+    im, y = None, 0.0
+    for r, (t, ext, mh) in enumerate(zip(idx, boxes, mhs)):
+        y += TT
+        for j, (n, arr) in enumerate(cols):
+            ax = fig.add_axes([(L0 + j * (mw + GX)) / W, 1 - (y + mh) / H, mw / W, mh / H], **kw)
+            im = draw_map(ax, c, shown(arr, t), cm, norm, extent=ext, ticks=(True, j == 0))
+            ax.tick_params(labelsize=7.5, length=2.5)
+            lab = pd.Timestamp(c['times'][t]).strftime('%d %b %Y %H UTC') if j == 0 else f"FSS {fmt(fss[n][t])}"
+            ax.set_title(f"({'abcdefghijklmnop'[r * len(cols) + j]}) {n}: {lab}", fontsize=8.5, loc='left', pad=3)
+            if j == 0 and row_labels:
+                ax.text(-0.27, 0.5, row_labels[r], transform=ax.transAxes, rotation=90, ha='center', va='center',
+                        fontweight='bold', fontsize=9.5)
+        y += mh + TK
+    cax = fig.add_axes([(L0 + 0.5 * mw + GX) / W, 0.34 / H, (2 * mw) / W, 0.11 / H])
+    cb = fig.colorbar(im, cax=cax, orientation='horizontal', extend='max')
+    if density:
+        cb.set_ticks([10.0 ** k for k in range(int(np.log10(norm.vmin)), int(np.log10(norm.vmax)) + 1)])
+    cb.set_label(label, fontsize=8.5); cb.ax.tick_params(labelsize=7.5)
+    NUMBERS.setdefault('F10', {})['zoom_extents_lon_lat'] = [[round(float(v), 3) for v in e] for e in boxes]
+    save(fig, name, caption)
 
 
 def _ord(n):
@@ -127,12 +209,14 @@ def _by_intensity(D, c, tot, fss, fss_cp):
                    "CAPE × P)")
     NUMBERS['F10'] = num
     with plt.rc_context({'font.family': _serif(), 'mathtext.fontset': 'stix'}):
-        _cases_figure(D, c, np.array(idx), 'F10_case_studies',
+        _cases_figure_zoom(D, c, np.array(idx), 'F10_case_studies',
                       "Case studies: one window drawn at random (fixed random seed) from each of three classes of "
                       f"lightning activity in the test year, defined by the number of WWLLN strokes observed in the "
                       f"domain among the {len(has)} test windows with lightning: " + '; '.join(cap) + ". The "
                       "selection does not use any model score. Columns: WWLLN observations, the U-Net and CAPE × P "
-                      "(both calibrated, as scored), " + _units_txt(D) + "FSS (3 × 3 cells) in each panel title.",
+                      "(both calibrated, as scored), " + _units_txt(D) + "FSS (3 × 3 cells, whole domain) in each panel title."
+                      + (f" Each row is zoomed to the cells with at least {THR:g} stroke in any of its three maps, plus "
+                         f"{F10_ZOOM_PAD} cells around them." if F10_ZOOM else ""),
                       row_labels=labels, cmap=F10_CMAP, density=F10_DENSITY)
 
 

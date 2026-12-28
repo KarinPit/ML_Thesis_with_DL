@@ -24,6 +24,9 @@ F1_TICK_STEP   = (3, 1)       # degrees between ticks on (a) and on (b)
 F1_COAST       = ('50m', '10m')   # Natural Earth detail of coastlines / borders on (a) and (b)
 F1_WIDTH       = W2           # figure width (inches): full page width
 F1_CBAR_LABEL  = 'strokes/(km$^2$·yr)'
+F1_LAYOUT      = 'stacked'    # 'stacked': (a) across the page with the colour bar, (b) larger below it;
+                              # 'side': (a) and (b) side by side (older version, small maps)
+F1_B_HEIGHT    = 2.6          # 'stacked': height of map (b) in inches
 
 # Sizes measured on Jones et al. (2026) Fig. 1 printed at text width: tick labels ≈ 9.5 pt, axis labels ≈ 11 pt,
 # title ≈ 17 pt; frame, coastlines and ticks ≈ 0.8 pt; colour bar 0.23 in wide, 0.05 in from the map
@@ -139,6 +142,44 @@ def climatology_figure(panels, title, limits, cmap=F1_CMAP, width=F1_WIDTH, cbar
     return fig, axs
 
 
+def climatology_figure_stacked(panels, title, limits, cmap=F1_CMAP, width=F1_WIDTH, cbar_label=F1_CBAR_LABEL,
+                               b_height=F1_B_HEIGHT):
+    """(a) across the page with one log colour bar of whole decades on its right; (b) below it, larger than in the
+    side-by-side layout and centred under (a), on the same colour scale. panels: two dicts as climatology_figure."""
+    ea, eb = (_extent(p['lats'], p['lons']) for p in panels)
+    asp_a, asp_b = (ea[1] - ea[0]) / (ea[3] - ea[2]), (eb[1] - eb[0]) / (eb[3] - eb[2])
+    wa = width - M_LEFT - CBAR_GAP - CBAR_W - M_CBAR_LABELS
+    ha, hb = wa / asp_a, b_height
+    wb = hb * asp_b
+    top = M_TOP + (M_TOP_TITLE if title else 0)
+    H = top + ha + M_BOTTOM + M_TOP + hb + M_BOTTOM
+    fig = plt.figure(figsize=(width, H))
+    norm = mcolors.LogNorm(vmin=limits[0], vmax=limits[1], clip=True)
+    cm = plt.get_cmap(cmap).copy()
+    rects = [[M_LEFT / width, (H - top - ha) / H, wa / width, ha / H],
+             [(M_LEFT + (wa - wb) / 2) / width, M_BOTTOM / H, wb / width, hb / H]]
+    axs, ims = [], []
+    for k, (p, rect) in enumerate(zip(panels, rects)):
+        ax = fig.add_axes(rect, projection=PROJ) if PROJ is not None else fig.add_axes(rect)
+        ims.append(map_panel(ax, p['field'], p['lats'], p['lons'], norm, cm, p['step'], p.get('coast', '50m'),
+                             p.get('lsm'), p.get('box'), ylabel=True))
+        ax.annotate(f'({chr(97 + k)})', xy=(0, 1), xycoords='axes fraction', xytext=(0, 4),
+                    textcoords='offset points', fontsize=FS_LETTER, fontweight='bold', ha='left', va='bottom')
+        axs.append(ax)
+    cax = fig.add_axes([(M_LEFT + wa + CBAR_GAP) / width, (H - top - ha) / H, CBAR_W / width, ha / H])
+    cb = fig.colorbar(ims[0], cax=cax)
+    cb.ax.yaxis.set_major_locator(mticker.LogLocator(base=10))
+    cb.ax.yaxis.set_minor_locator(mticker.LogLocator(base=10, subs=np.arange(2, 10)))
+    cb.ax.yaxis.set_minor_formatter(mticker.NullFormatter())
+    cb.ax.tick_params(which='major', direction='out', length=3.5, width=LW, labelsize=FS_TICK)
+    cb.ax.tick_params(which='minor', direction='out', length=2, width=0.6)
+    cb.outline.set_linewidth(LW)
+    cb.set_label(cbar_label, fontsize=FS_TICK, labelpad=5)
+    if title:
+        fig.text((M_LEFT + wa / 2) / width, (H - 0.06) / H, title, fontsize=FS_TITLE, ha='center', va='top')
+    return fig, axs
+
+
 def F1_study_area(D):
     c = D.core()
     clim, yrs, period = wwlln_climatology(c)
@@ -153,7 +194,8 @@ def F1_study_area(D):
              lsm=None if lsm is None else lsm[np.ix_(bi, bj)]),
     ]
     title = f"{F1_TITLE} ({period})" if F1_TITLE and F1_TITLE_YEARS else F1_TITLE
-    fig, axs = climatology_figure(panels, title, decade_limits(clim))
+    fig, axs = (climatology_figure_stacked if F1_LAYOUT == 'stacked' else climatology_figure)(
+        panels, title, decade_limits(clim))
     sub = clim[np.ix_(bi, bj)]
     NUMBERS['F1'] = {'years': [min(yrs), max(yrs)], 'domain_mean_density': float(np.mean(clim)),
                      'max_density': float(np.max(clim)), 'area_b': list(b),
@@ -163,7 +205,8 @@ def F1_study_area(D):
          + ('' if whole_year() else f" ({months_label(C.MONTHS)})") + " at 0.25° spatial resolution: "
          f"(a) the whole study domain; (b) the ILDN case-study area around Israel "
          f"({lats[bi].min():.2f}–{lats[bi].max():.2f}°N, {lons[bj].min():.2f}–{lons[bj].max():.2f}°E)"
-         + (", marked by the dashed box in (a)." if F1_BOX_ON_A else "."))
+         + (", marked by the dashed box in (a)" if F1_BOX_ON_A else "")
+         + (", on the same colour scale as (a)." if F1_LAYOUT == 'stacked' else "."))
 
 
 ITEM, make = 'F1', F1_study_area

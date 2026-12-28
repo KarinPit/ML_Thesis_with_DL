@@ -80,49 +80,61 @@ def F5_bias_maps(D):
           'xtick.labelsize': 7.5, 'ytick.labelsize': 7.5}
     stats = {}
     with plt.rc_context(rc):
+        # five maps of one size, two per row: (a) top left; the slot to its right holds the two colour bars
         n = 1 + len(panels)
-        nrow = 1 + int(np.ceil(len(panels) / 2))
-        mw, mh = 2.65, 2.65 / ((lons.max() - lons.min() + 0.25) / (lats.max() - lats.min() + 0.25))
-        W, H = W2, 0.28 + nrow * mh + (nrow - 1) * 0.46 + 0.30
+        nrow = int(np.ceil(n / 2))
+        asp = (lons.max() - lons.min() + 0.25) / (lats.max() - lats.min() + 0.25)
+        L0, GX, TT, TK, R0 = 0.45, 0.14, 0.27, 0.24, 0.05      # left, between columns, title, tick labels, right
+        mw = (W2 - L0 - GX - R0) / 2
+        mh = mw / asp
+        W, H = W2, nrow * (TT + mh) + TK
         fig = plt.figure(figsize=(W, H))
-        xoff = lambda r, k: 0.45 + (1.71 if r == 0 else k * 3.42)            # row 0: the observed map, centred
-        rect = lambda r, k: [xoff(r, k) / W, (H - 0.28 - (r + 1) * mh - r * 0.46) / H, mw / W, mh / H]
-        crect = lambda r, k: [(xoff(r, k) + mw + 0.07) / W, (H - 0.28 - (r + 1) * mh - r * 0.46) / H, 0.09 / W, mh / H]
+        pos = lambda i: (i // 2, i % 2) if i == 0 else ((i + 1) // 2, (i + 1) % 2)     # (row, column)
+        rect = lambda r, k: [(L0 + k * (mw + GX)) / W, (H - (r + 1) * (TT + mh)) / H, mw / W, mh / H]
         kw = {'projection': PROJ} if PROJ is not None else {}
+        im_obs = im_diff = None
         for i in range(n):
-            r, k = (0, 0) if i == 0 else (1 + (i - 1) // 2, (i - 1) % 2)
+            r, k = pos(i)
             ax = fig.add_axes(rect(r, k), **kw)
-            ticks = (r == nrow - 1 or (r > 0 and i + 2 > n), k == 0 or r == 0)
+            ticks = (r == nrow - 1, k == 0)
             if i == 0:
                 lims = decade_limits(wwlln_climatology(c)[0]) if F5_OBS_LIMITS == 'F1' else F5_OBS_LIMITS
                 norm = mcolors.LogNorm(*lims)
                 cmap = plt.get_cmap(F5_OBS_CMAP)
                 # as in Figure 1: values below the colour bar (and cells without strokes) get its lowest colour
-                im = draw_map(ax, c, np.clip(obs_d, norm.vmin, norm.vmax), cmap, norm, ticks=ticks)
-                ax.set_title('(a) Observed lightning', pad=3)
-                ext = 'both'
+                im_obs = draw_map(ax, c, np.clip(obs_d, norm.vmin, norm.vmax), cmap, norm, ticks=ticks)
+                ax.set_title('(a) Observed lightning', pad=3, loc='left')
             else:
                 title, pred = panels[i - 1]
                 d = diffs[title]
                 lo, hi = _boot_ci_map(dens(pred - c['obs']), c['blocks'])
                 ns = (lo <= 0) & (hi >= 0)
-                im = draw_map(ax, c, d, plt.get_cmap(F5_DIFF_CMAP), mcolors.Normalize(-lim, lim), ticks=ticks)
+                im_diff = draw_map(ax, c, d, plt.get_cmap(F5_DIFF_CMAP), mcolors.Normalize(-lim, lim), ticks=ticks)
                 yy, xx = np.where(ns)
                 sk = {'transform': PROJ} if PROJ is not None else {}
-                ax.scatter(lons[xx], lats[yy], s=0.35, c=F5_NOT_SIG, marker='.', lw=0, zorder=4, **sk)
-                ax.set_title(f"({'abcdefgh'[i]}) {title} − observed", pad=3)
-                ext = 'both'
+                ax.scatter(lons[xx], lats[yy], s=0.45, c=F5_NOT_SIG, marker='.', lw=0, zorder=4, **sk)
+                ax.set_title(f"({'abcdefgh'[i]}) {title} − observed", pad=3, loc='left')
                 stats[title] = {'mean_bias': float(np.mean(d)), 'mean_ratio': float(np.mean(pred) / max(np.mean(c['obs']), 1e-12)),
                                 'frac_significant': float(1 - ns.mean()), 'domains': _domain_bias(d, ~ns, c['lsm'])}
-            cax = fig.add_axes(crect(r, k))
-            cb = fig.colorbar(im, cax=cax, extend=ext)
-            if i == 0:
-                cb.set_ticks([10.0 ** k for k in range(int(np.floor(np.log10(norm.vmin))),
+            ax.tick_params(labelsize=7.5)
+        # the two colour bars, horizontal, in the slot right of (a)
+        x0, y0 = L0 + mw + GX + 0.12 * mw, H - TT - mh
+        cw, ch = 0.76 * mw, 0.11
+        for j, (im, lab) in enumerate([(im_obs, '(a) Observed (strokes km$^{-2}$ yr$^{-1}$, log scale)'),
+                                       (im_diff, '(b)–(e) Model − observed (strokes km$^{-2}$ yr$^{-1}$)')]):
+            if im is None:
+                continue
+            y = y0 + mh * (0.68 if j == 0 else 0.18)
+            cax = fig.add_axes([x0 / W, y / H, cw / W, ch / H])
+            cb = fig.colorbar(im, cax=cax, orientation='horizontal', extend='both')
+            if j == 0:
+                cb.set_ticks([10.0 ** e for e in range(int(np.floor(np.log10(norm.vmin))),
                                                        int(np.ceil(np.log10(norm.vmax))) + 1)])
-            else:                                        # −1.00, −0.75 … 1.00, as in Jones et al.
-                cb.set_ticks(np.round(np.linspace(-lim, lim, 9), 6))
-                cb.ax.yaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f'{v:.2f}'.replace('-', '−')))
-            cb.set_label('strokes km$^{-2}$ yr$^{-1}$', fontsize=7.5); cb.ax.tick_params(labelsize=7)
+            else:                                        # −1.00, −0.50 … 1.00
+                cb.set_ticks(np.round(np.linspace(-lim, lim, 5), 6))
+                cb.ax.xaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f'{v:.2f}'.replace('-', '−')))
+            cb.set_label(lab, fontsize=8); cb.ax.tick_params(labelsize=7.5)
+            cb.ax.xaxis.set_label_position('top')
             cb.outline.set_linewidth(0.5)
     NUMBERS['F5'] = {**stats, 'colour_limit': float(lim)}
     print(f"\n  F5 bias by domain (strokes km⁻² yr⁻¹; land: land–sea mask ≥ {F5_LAND:g}):")
