@@ -19,7 +19,7 @@ from thesis_figures.common import *    # noqa: F401,F403  settings, data loading
 import thesis_figures.common as C      # run-time settings: C.MONTHS, C.VAL_MODE, C.OUT_DIR
 from matplotlib import font_manager
 from sklearn.metrics import roc_curve, precision_recall_curve, roc_auc_score, average_precision_score
-from thesis_figures.f16_roc_pr import _thin, F16_FONTS, F16_POINTS
+from thesis_figures.f16_roc_pr import draw_roc_pr
 from thesis_figures.f17_ildn_skill import ildn_estimates
 
 # ── settings for this figure ────────────────────────────────────────────────────────────────
@@ -51,31 +51,8 @@ def F20_ildn_roc_pr(D):
         print(f"    {F20_NAMES.get(name, name):<14} ROC-AUC {res[name]['roc_auc']:.3f}   PR-AUC {res[name]['pr_auc']:.3f}",
               flush=True)
     NUMBERS['F20'] = {'event_rate': rate, **res}
-    serif = next((f for f in F16_FONTS if f in {x.name for x in font_manager.fontManager.ttflist}), 'STIXGeneral')
-    rc = {'font.family': serif, 'mathtext.fontset': 'stix', 'font.size': 9, 'axes.labelsize': 9,
-          'xtick.labelsize': 8.5, 'ytick.labelsize': 8.5, 'legend.fontsize': 8, 'axes.titlesize': 9.5}
-    with plt.rc_context(rc):
-        fig, (ax, bx) = plt.subplots(1, 2, figsize=(W2, 4.1), gridspec_kw={'wspace': 0.3})
-        fig.subplots_adjust(bottom=0.27)
-        ax.plot([0, 1], [0, 1], color='0.6', ls='--', lw=0.8, zorder=1, label='No skill (a)')
-        for name, (fpr, tpr, rec, prec, col) in curves.items():
-            short = F20_NAMES.get(name, name)
-            ax.plot(*_thin(fpr, tpr, F16_POINTS), color=col, lw=1.5, zorder=2,
-                    label=f"{short}: ROC-AUC {res[name]['roc_auc']:.2f}, PR-AUC {res[name]['pr_auc']:.2f}")
-            bx.plot(*_thin(rec, prec, F16_POINTS), color=col, lw=1.5, zorder=2)
-        rnd = bx.axhline(rate, color='0.6', ls=':', lw=1.0, zorder=1)
-        ax.set_xlim(0, 1); ax.set_ylim(0, 1.0); bx.set_xlim(0, 1); bx.set_ylim(0, 1.0)
-        ax.set_xlabel('False-alarm rate'); ax.set_ylabel('Hit rate (POD)')
-        bx.set_xlabel('Recall (POD)'); bx.set_ylabel('Precision (1 − FAR)')
-        ax.set_title('(a) ROC curve against ILDN', pad=4); bx.set_title('(b) Precision–recall curve against ILDN', pad=4)
-        # one legend for both panels, under them, so that no curve is hidden
-        h, l = ax.get_legend_handles_labels()
-        h = h[1:] + [h[0], rnd]; l = l[1:] + [l[0], f'Random guess, the event rate (b): {rate:.2f}']
-        fig.legend(h, l, loc='lower center', bbox_to_anchor=(0.5, 0.0), ncol=2, frameon=False, fontsize=8,
-                   handlelength=2.2, columnspacing=2.0)
-        for a_ in (ax, bx):
-            a_.set_aspect('equal')
-            a_.grid(True, ls='--', color='0.88', lw=0.6, zorder=0); a_.set_axisbelow(True)
+    fig = draw_roc_pr(curves, res, rate, ('(a) ROC curve against ILDN', '(b) Precision–recall curve against ILDN'),
+                      names=F20_NAMES)
     per = r['period_common'] if 'common' in r['scores'] else r['period']
     per = '; '.join(p for p in per.split('; ') if int(p[-4:]) in ildn_test_years(E['c']))
     save(fig, 'F20_ildn_roc_pr',

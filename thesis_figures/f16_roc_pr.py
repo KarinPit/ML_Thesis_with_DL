@@ -28,6 +28,8 @@ F16_MODELS = [('U-Net', '#519F3E'), ('CAPE × P', '#3B76B0'), ('Climatology', '#
 F16_PERSISTENCE = None                  # colour of a persistence point, e.g. '#EE8636' (None: leave it out)
 F16_POINTS = 2000                       # points per drawn curve (the scores use every cell)
 F16_FONTS = ['Times New Roman', 'Times', 'Liberation Serif', 'Nimbus Roman', 'STIXGeneral']
+F16_LEGEND_GAP = 0.70                   # inches from the bottom of the plots to the top of the legend
+                                        # (the tick labels and the axis titles take about 0.42)
 
 
 def _thin(x, y, n):
@@ -36,6 +38,47 @@ def _thin(x, y, n):
         return x, y
     i = np.unique(np.linspace(0, len(x) - 1, n).astype(int))
     return x[i], y[i]
+
+
+def draw_roc_pr(curves, res, rate, titles, names=None, pers=None, pers_colour=None):
+    """the ROC (a) and precision–recall (b) panels with one legend under both, as every ROC figure of the thesis.
+    curves: name → (fpr, tpr, recall, precision, colour); res: name → {'roc_auc', 'pr_auc'}; rate: the event rate;
+    titles: the two panel titles; names: names for the legend; pers: a persistence point (optional)"""
+    names = names or {}
+    serif = next((f for f in F16_FONTS if f in {x.name for x in font_manager.fontManager.ttflist}), 'STIXGeneral')
+    rc = {'font.family': serif, 'mathtext.fontset': 'stix', 'font.size': 9, 'axes.labelsize': 9,
+          'xtick.labelsize': 8.5, 'ytick.labelsize': 8.5, 'legend.fontsize': 8, 'axes.titlesize': 9.5}
+    with plt.rc_context(rc):
+        fig, (ax, bx) = plt.subplots(1, 2, figsize=(W2, 4.6), gridspec_kw={'wspace': 0.3})
+        fig.subplots_adjust(top=0.95, bottom=0.30)
+        ax.plot([0, 1], [0, 1], color='0.6', ls='--', lw=0.8, zorder=1, label='No skill (a)')
+        for name, (fpr, tpr, rec, prec, col) in curves.items():
+            ax.plot(*_thin(fpr, tpr, F16_POINTS), color=col, lw=1.5, zorder=2,
+                    label=f"{names.get(name, name)}: ROC-AUC {res[name]['roc_auc']:.2f}, "
+                          f"PR-AUC {res[name]['pr_auc']:.2f}")
+            bx.plot(*_thin(rec, prec, F16_POINTS), color=col, lw=1.5, zorder=2)
+        if pers:
+            ax.plot(pers['pofd'], pers['pod'], 'o', color=pers_colour, ms=6, mec='black', mew=0.6, zorder=3,
+                    label='Persistence (one point)')
+            bx.plot(pers['pod'], pers['precision'], 'o', color=pers_colour, ms=6, mec='black', mew=0.6, zorder=3)
+        rnd = bx.axhline(rate, color='0.6', ls=':', lw=1.0, zorder=1)
+        ax.set_xlim(0, 1); ax.set_ylim(0, 1.0); bx.set_xlim(0, 1); bx.set_ylim(0, 1.0)
+        ax.set_xlabel('False-alarm rate'); ax.set_ylabel('Hit rate (POD)')
+        bx.set_xlabel('Recall (POD)'); bx.set_ylabel('Precision (1 − FAR)')
+        ax.set_title(titles[0], pad=4); bx.set_title(titles[1], pad=4)
+        for a_ in (ax, bx):
+            a_.set_aspect('equal')
+            a_.grid(True, ls='--', color='0.88', lw=0.6, zorder=0); a_.set_axisbelow(True)
+        # one legend for both panels, under them, so that no curve is hidden: the models, then the reference lines
+        h, l = ax.get_legend_handles_labels()
+        k = [i for i, x in enumerate(l) if x != 'No skill (a)'] + [l.index('No skill (a)')]
+        h = [h[i] for i in k] + [rnd]
+        l = [l[i] for i in k] + [f'Random guess, the event rate (b): {rate:.2f}']
+        fig.canvas.draw()                               # the plot positions are final (equal aspect) after drawing
+        y0 = min(ax.get_position().y0, bx.get_position().y0)
+        fig.legend(h, l, loc='upper center', bbox_to_anchor=(0.5, y0 - F16_LEGEND_GAP / fig.get_size_inches()[1]),
+                   ncol=2, frameon=False, fontsize=8, handlelength=2.2, columnspacing=2.0)
+    return fig
 
 
 def F16_roc_pr(D):
@@ -71,32 +114,8 @@ def F16_roc_pr(D):
         print(f"    Persistence  one point: POD {pers['pod']:.3f}, false-alarm rate {pers['pofd']:.4f}, "
               f"precision {pers['precision']:.3f}", flush=True)
     NUMBERS['F16'] = {'event_rate': float(rate), **res}
-    serif = next((f for f in F16_FONTS if f in {x.name for x in font_manager.fontManager.ttflist}), 'STIXGeneral')
-    rc = {'font.family': serif, 'mathtext.fontset': 'stix', 'font.size': 9, 'axes.labelsize': 9,
-          'xtick.labelsize': 8.5, 'ytick.labelsize': 8.5, 'legend.fontsize': 8, 'axes.titlesize': 9.5}
-    with plt.rc_context(rc):
-        fig, (ax, bx) = plt.subplots(1, 2, figsize=(W2, 3.3), gridspec_kw={'wspace': 0.3})
-        ax.plot([0, 1], [0, 1], color='0.6', ls='--', lw=0.8, zorder=1)
-        for name, (fpr, tpr, rec, prec, col) in curves.items():
-            ax.plot(*_thin(fpr, tpr, F16_POINTS), color=col, lw=1.5, zorder=2,
-                    label=f"{name} ({res[name]['roc_auc']:.2f})")
-            bx.plot(*_thin(rec, prec, F16_POINTS), color=col, lw=1.5, zorder=2,
-                    label=f"{name} ({res[name]['pr_auc']:.2f})")
-        if pers:
-            ax.plot(pers['pofd'], pers['pod'], 'o', color=F16_PERSISTENCE, ms=6, mec='black', mew=0.6, zorder=3,
-                    label='Persistence (one point)')
-            bx.plot(pers['pod'], pers['precision'], 'o', color=F16_PERSISTENCE, ms=6, mec='black', mew=0.6, zorder=3,
-                    label='Persistence (one point)')
-        bx.axhline(rate, color='0.6', ls=':', lw=1.0, zorder=1, label=f'Random ({rate:.2f})')
-        ax.set_xlim(0, 1); ax.set_ylim(0, 1.0); bx.set_xlim(0, 1); bx.set_ylim(0, 1.0)
-        ax.set_xlabel('False-alarm rate'); ax.set_ylabel('Hit rate (POD)')
-        bx.set_xlabel('Recall (POD)'); bx.set_ylabel('Precision (1 − FAR)')
-        ax.set_title('(a) ROC curve', pad=4); bx.set_title('(b) Precision–recall curve', pad=4)
-        ax.legend(loc='lower right', title='ROC-AUC', framealpha=0.9, title_fontsize=8)
-        bx.legend(loc='lower left', bbox_to_anchor=(0.0, 0.13), title='PR-AUC', framealpha=0.9, title_fontsize=8)
-        for a_ in (ax, bx):
-            a_.set_aspect('equal')
-            a_.grid(True, ls='--', color='0.88', lw=0.6, zorder=0); a_.set_axisbelow(True)
+    fig = draw_roc_pr(curves, res, rate, ('(a) ROC curve', '(b) Precision–recall curve'), pers=pers,
+                      pers_colour=F16_PERSISTENCE)
     te = c['te_years']
     save(fig, 'F16_roc_pr',
          f"Ranking of lightning cells, cell by cell in every {D.agg}-h window of the test year"
@@ -106,7 +125,7 @@ def F16_roc_pr(D):
          "ranking either). "
          "(a) ROC curve: hit rate against false-alarm rate (false alarms divided by all cells without lightning); "
          "dashed: no skill. (b) Precision–recall curve; dotted: the event rate, the precision of a random guess. "
-         "Areas under the curves in the legends: "
+         "Areas under the curves in the legend: "
          + '; '.join(f"{n} ROC-AUC {r['roc_auc']:.3f}, PR-AUC {r['pr_auc']:.3f}" for n, r in res.items()
                      if 'roc_auc' in r)
          + (". Persistence (lightning in the previous window: yes or no) is one point." if pers else "."))
