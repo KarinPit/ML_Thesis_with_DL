@@ -31,6 +31,8 @@ MODULES = {
     'F18': 'f18_ildn_map',
     'F19': 'f19_ildn_cases',
     'F20': 'f20_ildn_roc_pr',
+    'F21': 'f21_unet_scales',
+    'F22': 'f22_ildn_unet_scales',
     'T1': 't1_data_sources',
     'T2': 't2_model_training',
     'T3': 't3_scores',

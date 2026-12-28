@@ -18,6 +18,23 @@ def A8_fss_by_month(D):
     scales = [1, 3, 5]
     shades = {1: '#F6B98E', 3: '#E07B39', 5: '#A0420F'}               # light → dark: small → large window
     series = {s: fss_series(c['obs'], c['M']['U-Net'], w=s) for s in scales}
+    # the monthly gap between the U-Net and CAPE × P (FSS 3 × 3), printed for the text of Section 5.1
+    if 'CAPE × P' in c['M']:
+        fu = fss_series(c['obs'], c['M']['U-Net'], valid=D.valid('U-Net', c))
+        fc = fss_series(c['obs'], c['M']['CAPE × P'], valid=D.valid('CAPE × P', c))
+        print("\n  A8: mean FSS (3 × 3 cells) per month: U-Net, CAPE × P and U-Net − CAPE × P [95 % interval]",
+              flush=True)
+        for y in c['te_years']:
+            for m in range(1, 13):
+                sel = (t.year == y) & (t.month == m)
+                if not sel.any():
+                    continue
+                d = mean_ci(fu[sel] - fc[sel], c['blocks'][sel])
+                NUMBERS.setdefault('A8_gap', {})[f'{y}-{m:02d}'] = {
+                    'unet': float(np.nanmean(fu[sel])), 'cape_p': float(np.nanmean(fc[sel])),
+                    'difference': [float(v) for v in d]}
+                print(f"    {y}-{m:02d}   U-Net {np.nanmean(fu[sel]):.2f}   CAPE × P {np.nanmean(fc[sel]):.2f}   "
+                      f"difference {d[0]:.2f} [{d[1]:.2f}, {d[2]:.2f}]", flush=True)
     train = D.train_months
     mlab = [pd.Timestamp(2000, m, 1).strftime('%b') for m in range(1, 13)]
     width = 0.27
