@@ -16,6 +16,7 @@ if __package__ in (None, ''):          # also works as: python thesis_figures/f0
 from thesis_figures.common import *    # noqa: F401,F403  settings, data loading, helpers
 import thesis_figures.common as C      # run-time settings: C.MONTHS, C.VAL_MODE, C.OUT_DIR
 from matplotlib import font_manager
+from sklearn.metrics import r2_score
 
 # ── settings for this figure ────────────────────────────────────────────────────────────────
 # (column title, 'RAW' = expected strokes before calibration or 'M' = calibrated, model, group above the columns)
@@ -29,29 +30,22 @@ F6_PANEL = 1.16                         # side of one panel (in); the figure is 
 
 
 F6_UNITS = r'(strokes km$^{-2}$ yr$^{-1}$)'          # axis units, as in Figure 1
-F6_R2 = 'standard'                      # legend R²: 'standard' = 1 − Σ(y − x)² / Σ(x − mean x)², the usual coefficient of
-                                        #   determination (sklearn r2_score(observed, modelled)); 'jones' = the earlier
-                                        #   version, divided by the variance of the MODELLED values; 'log' = log values
-                                        #   about the 1:1 line
-F6_R2_KEY = {'standard': 'R2', 'jones': 'R2_jones', 'log': 'R2_1to1_log'}
+F6_R2 = 'standard'                      # legend R²: 'standard' = sklearn r2_score(observed, modelled), the usual
+                                        #   coefficient of determination; 'log' = the same on the log10 cell means
+F6_R2_KEY = {'standard': 'R2', 'log': 'R2_1to1_log'}
 
 
 def _r2_standard(x, y):
     """the usual R² of the 1:1 line (coefficient of determination): the share of the variance of the OBSERVED cell
     means that the model explains, 1 − Σ(y − x)² / Σ(x − mean x)², x = observed, y = modelled, plain (not log)
-    values. Equals sklearn r2_score(observed, modelled). Negative when the model is worse than the observed mean."""
-    return 1 - np.sum((y - x) ** 2) / np.sum((x - x.mean()) ** 2)
-
-
-def _r2_jones(x, y):
-    """R² of the 1:1 line exactly as in Jones et al.'s code: sklearn r2_score(modelled, observed) on the plain
-    (not log) cell means, all cells of the row: 1 − Σ(y − x)² / Σ(y − mean y), y = modelled, x = observed."""
-    return 1 - np.sum((y - x) ** 2) / np.sum((y - y.mean()) ** 2)
+    values: sklearn r2_score with the observations as the truth (first argument). Negative when the model is
+    worse than putting the observed mean in every cell."""
+    return r2_score(x, y)
 
 
 def _r2_1to1(lx, ly):
-    """R² of the log values about the 1:1 line: 1 − Σ(log y − log x)² / Σ(log x − mean)²"""
-    return 1 - np.sum((ly - lx) ** 2) / np.sum((lx - lx.mean()) ** 2)
+    """the same R² on the log10 cell means (cells with zero left out): sklearn r2_score(log observed, log modelled)"""
+    return r2_score(lx, ly)
 
 
 def F6_cell_scatter(D):
@@ -79,7 +73,6 @@ def F6_cell_scatter(D):
             key = f"{mname} | {rname}"
             fin = np.isfinite(x) & np.isfinite(y)
             stats[key] = {'R2': float(_r2_standard(x[fin], y[fin])) if fin.sum() > 2 else np.nan,
-                          'R2_jones': float(_r2_jones(x[fin], y[fin])) if fin.sum() > 2 else np.nan,
                           'R2_1to1_log': float(_r2_1to1(lx, ly)) if ok.sum() > 2 else np.nan,
                           'r_log': float(pearsonr(lx, ly)[0]) if ok.sum() > 2 else np.nan,
                           'n_cells': int(rm.sum()), 'n_left_out_zero': int((~ok).sum())}
@@ -154,7 +147,6 @@ def F6_cell_scatter(D):
          "Dashed: the 1:1 line; " + {
              'standard': "R² = 1 − Σ(y − x)² / Σ(x − x̄)² over the cell means (x observed, y modelled): the share of the "
                          "variance of the observed cell means that the model explains.",
-             'jones': "R² = 1 − Σ(y − x)² / Σ(y − ȳ)² over the cell means (x observed, y modelled).",
              'log': "R² = 1 − Σ(log y − log x)² / Σ(log x − mean log x)², the agreement of the log values with "
                     "the 1:1 line."}[F6_R2])
 
