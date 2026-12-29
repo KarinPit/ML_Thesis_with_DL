@@ -20,7 +20,7 @@ if __package__ in (None, ''):          # also works as: python thesis_figures/f1
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from thesis_figures.common import *    # noqa: F401,F403  settings, data loading, helpers
 import thesis_figures.common as C      # run-time settings: C.MONTHS, C.VAL_MODE, C.OUT_DIR
-from thesis_figures.f07_skill_by_intensity import F7_BINS, _serif
+from thesis_figures.f07_skill_by_intensity import F7_BINS, F7_REF, _serif
 import matplotlib.dates as mdates
 
 # ── settings for this figure ────────────────────────────────────────────────────────────────
@@ -40,6 +40,7 @@ F17_MIN_SCORED = 1                     # (a): windows with a score needed in the
                                        # small box many windows have no lightning in ILDN or the model: no FSS)
 F17_BINS = F7_BINS                     # strokes km⁻² yr⁻¹, as Figure 7
 F17_SIZE = (W2, 6.0)
+F17_REF = F7_REF                       # the dashed reference line of Figure 7 (a score of 0.5; None = none)
 
 
 def _ildn_windows(D, years, blat, blon):
@@ -186,6 +187,8 @@ def F17_ildn_skill(D):
             sm[~full.isin(t)] = np.nan
             ax.plot(full, sm, color=colours[n], lw=1.2 if n in ('Climatology', 'Persistence') else 1.6, label=n)
             res[(n, 'mean FSS')] = [float(x) for x in mean_ci(s, blocks)]
+        if F17_REF is not None:
+            ax.axhline(F17_REF, color='0.35', ls='--', lw=0.9, zorder=1)
         ax.set_ylim(0, 1); ax.set_xlim(t.min(), t.max())
         ax.set_ylabel('Fractions Skill Score (FSS)'); ax.set_xlabel('Date')
         ax.set_title(f'(a) FSS of each {D.agg}-h window against ILDN, 3 × 3 cells ({F17_SMOOTH_DAYS}-day running mean)')
@@ -208,6 +211,8 @@ def F17_ildn_skill(D):
                        yerr=[[mu - l], [h - mu]] if np.isfinite(l) else None,
                        error_kw={'lw': 1.4, 'capsize': 3, 'capthick': 1.4, 'ecolor': 'black', 'zorder': 3})
                 labelled.add(n)
+        if F17_REF is not None:
+            bx.axhline(F17_REF, color='0.35', ls='--', lw=0.9, zorder=2.5, label=f'Score = {F17_REF:g}')
         bx.set_xticks(range(len(F17_BINS))); bx.set_xticklabels(labels)
         bx.set_ylim(0, 1); bx.set_xlim(-0.6, len(F17_BINS) - 0.4)
         bx.yaxis.grid(True, ls='--', color='0.75', lw=0.8, zorder=0); bx.set_axisbelow(True)
@@ -216,7 +221,7 @@ def F17_ildn_skill(D):
                       '(strokes km$^{-2}$ yr$^{-1}$)')
         bx.set_title(f'(b) MFSS per lightning intensity bin against ILDN ({D.agg}-h windows)')
         h_, l_ = bx.get_legend_handles_labels()
-        ax.legend(h_, l_, loc='lower center', bbox_to_anchor=(0.5, 1.15), ncol=len(l_) if len(l_) <= 5 else 3,
+        ax.legend(h_, l_, loc='lower center', bbox_to_anchor=(0.5, 1.15), ncol=len(l_) if len(l_) <= 5 else 4,
                   frameon=False,
                   handlelength=1.6, columnspacing=1.4, borderaxespad=0)
     # printed summary (for the text)
@@ -255,7 +260,8 @@ def F17_ildn_skill(D):
          + ("; the fine-tuned U-Net started from the WWLLN U-Net and was trained further on ILDN"
             if FT in order else '') + ". "
          + E['cal_txt']
-         + "Baselines: " + ' and '.join(base[n] for n in ('Climatology', 'Persistence') if n in order) + '.')
+         + "Baselines: " + ' and '.join(base[n] for n in ('Climatology', 'Persistence') if n in order) + '.'
+         + (f" Dashed line: a score of {F17_REF:g}." if F17_REF is not None else ''))
 
 ITEM, make = 'F17', F17_ildn_skill
 
