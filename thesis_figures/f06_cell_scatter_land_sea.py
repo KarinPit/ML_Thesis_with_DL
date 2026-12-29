@@ -4,7 +4,8 @@ Figure 6: modelled against observed mean lightning in every grid cell, whole dom
 
 3 × 3 panels: one column per model, rows = all cells, land, sea. Each cell's mean stroke density over the test
 year is one point (log–log); colours count the cells (filled contours of a 2-D histogram, rainbow as Jones et al.).
-Dashed: the 1:1 line; legend: R² of the 1:1 line, computed as Jones et al. (F6_R2 = 'jones'; see _r2_jones).
+Dashed: the 1:1 line; legend: R² of the 1:1 line, the usual coefficient of determination of the modelled against
+the observed cell means (F6_R2 = 'standard'; see _r2_standard). The terminal prints all R² values.
 
 Run just this item (on EC2, from the repo folder):
     python -m thesis_figures.f06_cell_scatter_land_sea [--pred FILE] [--val] …   (same options as python -m thesis_figures)
@@ -28,7 +29,18 @@ F6_PANEL = 1.16                         # side of one panel (in); the figure is 
 
 
 F6_UNITS = r'(strokes km$^{-2}$ yr$^{-1}$)'          # axis units, as in Figure 1
-F6_R2 = 'jones'                         # legend R²: 'jones' = as Jones et al. (their code), 'log' = log values about 1:1
+F6_R2 = 'standard'                      # legend R²: 'standard' = 1 − Σ(y − x)² / Σ(x − mean x)², the usual coefficient of
+                                        #   determination (sklearn r2_score(observed, modelled)); 'jones' = the earlier
+                                        #   version, divided by the variance of the MODELLED values; 'log' = log values
+                                        #   about the 1:1 line
+F6_R2_KEY = {'standard': 'R2', 'jones': 'R2_jones', 'log': 'R2_1to1_log'}
+
+
+def _r2_standard(x, y):
+    """the usual R² of the 1:1 line (coefficient of determination): the share of the variance of the OBSERVED cell
+    means that the model explains, 1 − Σ(y − x)² / Σ(x − mean x)², x = observed, y = modelled, plain (not log)
+    values. Equals sklearn r2_score(observed, modelled). Negative when the model is worse than the observed mean."""
+    return 1 - np.sum((y - x) ** 2) / np.sum((x - x.mean()) ** 2)
 
 
 def _r2_jones(x, y):
@@ -66,10 +78,16 @@ def F6_cell_scatter(D):
             hists[(i, j)] = H.T
             key = f"{mname} | {rname}"
             fin = np.isfinite(x) & np.isfinite(y)
-            stats[key] = {'R2_jones': float(_r2_jones(x[fin], y[fin])) if fin.sum() > 2 else np.nan,
+            stats[key] = {'R2': float(_r2_standard(x[fin], y[fin])) if fin.sum() > 2 else np.nan,
+                          'R2_jones': float(_r2_jones(x[fin], y[fin])) if fin.sum() > 2 else np.nan,
                           'R2_1to1_log': float(_r2_1to1(lx, ly)) if ok.sum() > 2 else np.nan,
                           'r_log': float(pearsonr(lx, ly)[0]) if ok.sum() > 2 else np.nan,
                           'n_cells': int(rm.sum()), 'n_left_out_zero': int((~ok).sum())}
+    print(f"\n  F6: R² of the 1:1 line ({F6_R2}), cell means of the test year", flush=True)
+    print(f"    {'model':<26}" + ''.join(f'{r:>10}' for r, _ in rows), flush=True)
+    for mname, *_ in models:
+        print(f"    {mname:<26}" + ''.join(f"{stats[f'{mname} | {r}'][F6_R2_KEY[F6_R2]]:>10.2f}" for r, _ in rows),
+              flush=True)
     hmax = max(h.max() for h in hists.values())
     levels = np.unique(np.round(np.logspace(0, np.log10(max(hmax, 2)), 9), 3))
     serif = next((f for f in F6_FONTS if f in {x.name for x in font_manager.fontManager.ttflist}), 'STIXGeneral')
@@ -96,7 +114,7 @@ def F6_cell_scatter(D):
                 cs = ax.contourf(mids, mids, Hm, levels=levels, cmap=F6_CMAP, norm=mcolors.LogNorm(levels[0], levels[-1]),
                                  extend='max')
                 st = stats[f"{mname} | {rname}"]
-                ax.plot([lo, hi], [lo, hi], 'k--', lw=0.8, label=f"1:1 (R² = {st['R2_jones' if F6_R2 == 'jones' else 'R2_1to1_log']:.2f})")
+                ax.plot([lo, hi], [lo, hi], 'k--', lw=0.8, label=f"1:1 (R² = {st[F6_R2_KEY[F6_R2]]:.2f})")
                 ax.set_xscale('log'); ax.set_yscale('log'); ax.set_xlim(lo, hi); ax.set_ylim(lo, hi)
                 ax.set_aspect('equal')
                 ax.xaxis.set_major_locator(mticker.LogLocator(base=10, numticks=10))
@@ -133,9 +151,12 @@ def F6_cell_scatter(D):
          f"land (middle, land–sea mask ≥ {F6_LAND:g}) and sea (bottom). Left pair: CAPE × P and the U-Net before "
          "calibration (expected numbers of strokes; CAPE × P with its constant fitted on the training years); right "
          "pair: both after quantile mapping, as scored. Colours: number of cells (filled contours of a 2-D histogram). "
-         "Dashed: the 1:1 line; " + ("R² = 1 − Σ(y − x)² / Σ(y − ȳ)² over the cell means (x observed, y modelled), as in "
-         "Jones et al. (2026)." if F6_R2 == 'jones' else "R² = 1 − Σ(log y − log x)² / Σ(log x − mean log x)², the "
-         "agreement of the log values with the 1:1 line."))
+         "Dashed: the 1:1 line; " + {
+             'standard': "R² = 1 − Σ(y − x)² / Σ(x − x̄)² over the cell means (x observed, y modelled): the share of the "
+                         "variance of the observed cell means that the model explains.",
+             'jones': "R² = 1 − Σ(y − x)² / Σ(y − ȳ)² over the cell means (x observed, y modelled).",
+             'log': "R² = 1 − Σ(log y − log x)² / Σ(log x − mean log x)², the agreement of the log values with "
+                    "the 1:1 line."}[F6_R2])
 
 ITEM, make = 'F6', F6_cell_scatter
 
