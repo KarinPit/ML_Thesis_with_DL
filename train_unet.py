@@ -16,6 +16,10 @@ AGG_HOURS  any whole number of hours (e.g. 3, 6, 12, 24, 48). Each window length
 CALIBRATE = True  additionally applies quantile mapping fitted on the VALIDATION year, so the
                   distribution of predicted intensities matches the observed one (test is never used).
 
+--hourly          the model sees every hour of the window (AGG_HOURS × inputs channels) instead of the window
+                  mean; the target is still the lightning sum of the window (python train_unet.py --inputs
+                  ours+burq+ir --hourly). The hourly inputs are built once into a float16 file in the data folder.
+
 TARGET = 'ildn'   (--target ildn) learns the Israeli network (ILDN) instead of WWLLN: the model still sees
                   the whole domain, but the loss and the scores use only the cells of ILDN_BOX. Needs
                   process_ildn.py first. --finetune starts from the WWLLN model (transfer learning).
@@ -60,6 +64,11 @@ LAG_CONTROL   = False          # N_LAGS > 1 only: the earlier slots get inputs o
 LEAD          = 0              # 0 = the inputs end with the window whose lightning is predicted; K > 0: the model
                                #     sees ONLY the inputs of K windows earlier (K × AGG_HOURS h) — a forecast,
                                #     nothing from the predicted window itself (Fig. 13, --lead 1 / 2 / 3)
+HOURLY        = False          # True (--hourly): the model sees every hour of the window instead of the window mean:
+                               #     AGG_HOURS hourly steps × the inputs (12 × 15 = 180 channels, oldest hour first);
+                               #     the target is still the lightning sum of the window. The standardised hourly inputs
+                               #     are kept in a float16 file in the data folder (hourly_inputs_…_f16.npy, about 19 GB
+                               #     for 15 inputs) and batches are read from it, so memory is not a problem.
 N_TRAIN_YEARS = None           # None = all training years; N = only the last N training years (learning curve)
 
 SEED       = 13                # random seed (other seeds: --seed 14 …)
@@ -107,6 +116,8 @@ _ap = argparse.ArgumentParser(description='Train the lightning U-Net. Without op
 _ap.add_argument('--lags', type=int, help='N_LAGS: number of windows the model sees (3 = storm history, Fig. 13)')
 _ap.add_argument('--lag-control', action='store_true', help='LAG_CONTROL: earlier slots from random other windows')
 _ap.add_argument('--lead', type=int, help='LEAD: use only the inputs of this many windows earlier (a forecast)')
+_ap.add_argument('--hourly', action='store_true',
+                 help='HOURLY: every hour of the window as input (AGG_HOURS × inputs channels); target: the window sum')
 _ap.add_argument('--train-years', type=int, help='N_TRAIN_YEARS: train on the last N training years only (learning curve)')
 _ap.add_argument('--seed', type=int, help='SEED: random seed')
 _ap.add_argument('--norm', choices=['all', 'month'], help="NORM: 'all' (one mean/std) or 'month' (per calendar month)")
@@ -133,6 +144,8 @@ if _args.lag_control:
     LAG_CONTROL = True
 if _args.lead is not None:
     LEAD = _args.lead
+if _args.hourly:
+    HOURLY = True
 if _args.train_years:
     N_TRAIN_YEARS = _args.train_years
 if _args.seed is not None:
@@ -167,7 +180,7 @@ PREP_PATH  = f'{DATA_DIR}/jones_israel_{AGG_HOURS}h_{CACHE_SEASON}{INPUT_TAG}.nc
 TARGET_TAG = '' if TARGET == 'wwlln' else (('_ildnft' + (f'last{FT_LAST}' if FT_LAST else '')) if FINETUNE else '_ildn')
 if TARGET == 'ildn' and _args.ildn_split:          # e.g. '_ildn_v2019t2023': validation 2019, test 2023
     TARGET_TAG += f'_v{_args.ildn_split[0]}t{_args.ildn_split[1]}'
-_OTHER_TAG = ((f'_lags{N_LAGS}' if N_LAGS > 1 else '') + ('ctrl' if N_LAGS > 1 and LAG_CONTROL else '')
+_OTHER_TAG = (('_hourly' if HOURLY else '') + (f'_lags{N_LAGS}' if N_LAGS > 1 else '') + ('ctrl' if N_LAGS > 1 and LAG_CONTROL else '')
               + (f'_lead{LEAD}' if LEAD else '')
               + (f'_train{N_TRAIN_YEARS}y' if N_TRAIN_YEARS else '') + (f'_seed{SEED}' if SEED != 13 else '')
               + (f'_norm{NORM}' if NORM != 'all' else ''))
@@ -265,6 +278,8 @@ if not set(EXTRA_PRED_YEARS) <= set(EXCLUDE_YEARS):
              f"{sorted(set(EXTRA_PRED_YEARS) - set(EXCLUDE_YEARS))} are not in EXCLUDE_YEARS")
 if not (isinstance(N_LAGS, int) and N_LAGS >= 1):
     sys.exit(f"N_LAGS must be a whole number ≥ 1 (got {N_LAGS!r})")
+if HOURLY and (N_LAGS > 1 or LEAD or TARGET != 'wwlln'):
+    sys.exit("--hourly works with the WWLLN target and without --lags / --lead")
 if LAG_CONTROL and N_LAGS == 1:
     sys.exit("LAG_CONTROL needs N_LAGS > 1 (e.g. --lags 3 --lag-control)")
 if not (isinstance(LEAD, int) and LEAD >= 0):
@@ -284,6 +299,7 @@ print(f"Using device: {DEVICE} | LOSS={LOSS}" + (f" ({MSE_UNNORM} un-normalisati
       + f" | window {AGG_HOURS} h | CALIBRATE={CALIBRATE}"
       + (f" | run tag '{RUN_TAG}'" if RUN_TAG else '') + f" | seed {SEED}"
       + f" | inputs standardised {'over all months' if NORM == 'all' else 'per month'}"
+      + (f" | hourly inputs ({AGG_HOURS} steps)" if HOURLY else '')
       + (f" | target ILDN, box {ILDN_BOX}" + (', fine-tuned from the WWLLN model' if FINETUNE else ', from scratch')
          if TARGET == 'ildn' else ''), flush=True)
 random.seed(SEED); np.random.seed(SEED); torch.manual_seed(SEED)
@@ -514,7 +530,123 @@ def to_tensor(d, keep_nan=False):
         arr = np.nan_to_num(arr, nan=0.0)
     return torch.tensor(arr, dtype=torch.float32).permute(0, 3, 1, 2)
 
-if N_LAGS == 1 and not LEAD:
+# ── 3b. Hourly inputs (--hourly): every hour of the window, standardised per input, float16 on disk ──────────
+HOURLY_PATH = f'{DATA_DIR}/hourly_inputs_{AGG_HOURS}h_{CACHE_SEASON}{INPUT_TAG}_f16.npy'
+
+class HourlyX:
+    """Hourly inputs of some windows, read batch by batch from the float16 array (in memory or on disk).
+    X[k] → float32 tensor (n, AGG_HOURS·features, lat, lon); k: index array, tensor of indices or slice."""
+    def __init__(self, arr, rows):
+        self.arr, self.rows = arr, np.asarray(rows)
+    def __len__(self):
+        return len(self.rows)
+    def __getitem__(self, k):
+        if isinstance(k, torch.Tensor):
+            k = k.cpu().numpy()
+        r = np.atleast_1d(self.rows[k])
+        order = np.argsort(r, kind='stable')                  # read in file order, then put back in the asked order
+        out = np.empty((len(r),) + self.arr.shape[1:], dtype='float32')
+        out[order] = self.arr[r[order]]
+        return torch.from_numpy(out)
+
+class HourlyAll:
+    """all stored windows; take(idx) → HourlyX of the windows at positions idx of ds (idx_train, idx_val …)"""
+    def __init__(self, arr, row_of):
+        self.arr, self.row_of = arr, row_of
+    def take(self, idx):
+        r = self.row_of[np.asarray(idx)]
+        assert (r >= 0).all(), 'a window without stored hourly inputs'
+        return HourlyX(self.arr, r)
+
+def _free_memory():
+    try:
+        return os.sysconf('SC_AVPHYS_PAGES') * os.sysconf('SC_PAGE_SIZE')
+    except (ValueError, OSError, AttributeError):
+        return None
+
+def _hours_of(t0, n):
+    """the n hours of every window starting at t0 (DatetimeIndex) → (windows, n) datetime64 array"""
+    return np.asarray(t0.values)[:, None] + np.arange(n) * np.timedelta64(1, 'h')
+
+def build_hourly(need, key, meta_path):
+    F, H = len(feature_name), AGG_HOURS
+    lat, lon = ds.lat.values, ds.lon.values
+    if not os.path.exists(DATA_PATH):
+        sys.exit(f"--hourly needs the hourly file {DATA_PATH}")
+    src = xr.open_dataset(DATA_PATH).sel(lat=lat, lon=lon, method='nearest', tolerance=1e-3)
+    src_times = src.time.to_index()
+    t_need = pd.DatetimeIndex(ds.time.values[need])
+    print(f"Building the hourly inputs: {len(need)} windows × {H} h × {F} inputs → {os.path.basename(HOURLY_PATH)} "
+          f"({len(need) * H * F * len(lat) * len(lon) * 2 / 1e9:.1f} GB, float16)", flush=True)
+    # 1. mean and std of every input over all hours of the training years' windows (after log(1 + x)), as NORM = 'all'
+    t_tr = pd.DatetimeIndex(ds.time.values[np.isin(years, _tr_years)])
+    stats = {}
+    for v in feature_name:
+        s1 = s2 = cnt = 0.0
+        for y in sorted(set(t_tr.year)):
+            hrs = np.unique(_hours_of(t_tr[t_tr.year == y], H).ravel())
+            pos = src_times.get_indexer(hrs)
+            assert (pos >= 0).all(), f'hours of {y} missing in {DATA_PATH}'
+            x = src[v].isel(time=pos).values.astype('float64')
+            if v in LOG_USED:
+                x = np.log1p(np.clip(x, 0, None))
+            ok = np.isfinite(x)
+            s1 += x[ok].sum(); s2 += (x[ok] ** 2).sum(); cnt += ok.sum()
+        m = s1 / cnt
+        stats[v] = (m, float(np.sqrt(max(s2 / cnt - m * m, 1e-12))))
+        print(f"  {v:<34} mean {stats[v][0]:10.4g}   std {stats[v][1]:10.4g}", flush=True)
+    # 2. standardised values → float16 array (windows, H·F channels: hour 0 all inputs, hour 1 all inputs, …)
+    part = HOURLY_PATH + '.part'
+    arr = np.lib.format.open_memmap(part, mode='w+', dtype='float16', shape=(len(need), H * F, len(lat), len(lon)))
+    for y in sorted(set(t_need.year)):
+        rows = np.where(t_need.year == y)[0]                 # consecutive: the windows are sorted by time
+        hw = _hours_of(t_need[rows], H)
+        hrs, inv = np.unique(hw.ravel(), return_inverse=True)
+        pos = src_times.get_indexer(hrs)
+        assert (pos >= 0).all(), f'hours of {y} missing in {DATA_PATH}'
+        for f, v in enumerate(feature_name):
+            x = src[v].isel(time=pos).values.astype('float32')
+            if v in LOG_USED:
+                x = np.log1p(np.clip(x, 0, None))
+            z = np.nan_to_num((x - stats[v][0]) / stats[v][1])     # missing → 0, the training mean
+            arr[rows[0]:rows[-1] + 1, f::F] = z[inv].reshape(len(rows), H, len(lat), len(lon)).astype('float16')
+        print(f"  {y}: {len(rows)} windows written", flush=True)
+    arr.flush(); del arr
+    os.replace(part, HOURLY_PATH)
+    json.dump({'key': key, 'stats': {v: list(m_s) for v, m_s in stats.items()}}, open(meta_path, 'w'), indent=1)
+
+def hourly_inputs():
+    _ex = [y for y in EXTRA_PRED_YEARS if y in set(years.tolist())]
+    idx_ex = np.where(np.isin(years, _ex) & in_test_m)[0]
+    need = np.unique(np.concatenate([idx_train, idx_val, idx_test, idx_ex]))
+    t_need = ds.time.values[need].astype('datetime64[h]').astype('int64')
+    key = {'features': list(feature_name), 'log_features': list(LOG_USED), 'agg_hours': AGG_HOURS,
+           'windows': hashlib.md5(t_need.tobytes()).hexdigest(), 'norm_years': list(map(int, _tr_years)),
+           'source_mtime': source_stamp(), 'grid': [float(ds.lat[0]), float(ds.lat[-1]), int(n_lat),
+                                                    float(ds.lon[0]), float(ds.lon[-1]), int(n_lon)]}
+    meta_path = HOURLY_PATH.replace('.npy', '.json')
+    ok = (os.path.exists(HOURLY_PATH) and os.path.exists(meta_path)
+          and json.load(open(meta_path)).get('key') == key)
+    if ok:
+        print(f"Loading the hourly inputs {os.path.basename(HOURLY_PATH)} (settings and source file unchanged)", flush=True)
+    else:
+        build_hourly(need, key, meta_path)
+    arr = np.load(HOURLY_PATH, mmap_mode='r')
+    free = _free_memory()
+    if free and arr.nbytes < 0.6 * free:
+        print(f"Hourly inputs: {arr.nbytes / 1e9:.1f} GB → read into memory ({free / 1e9:.0f} GB free)", flush=True)
+        arr = np.array(arr)
+    else:
+        print(f"Hourly inputs: {arr.nbytes / 1e9:.1f} GB → read from disk batch by batch"
+              + (f" ({free / 1e9:.0f} GB free memory)" if free else ''), flush=True)
+    row_of = np.full(len(ds.time), -1)
+    row_of[need] = np.arange(len(need))
+    return HourlyAll(arr, row_of)
+
+if HOURLY:
+    HX = hourly_inputs()
+    tr_X_tensor, val_X_tensor, test_X_tensor = (HX.take(i) for i in (idx_train, idx_val, idx_test))
+elif N_LAGS == 1 and not LEAD:
     tr_X_tensor, val_X_tensor, test_X_tensor = (to_tensor(zscore_X(d)) for d in (X_tr, X_va, X_te))
 else:
     Z_all = to_tensor(zscore_X(ds_model[feature_name]))           # every window, (time, feature, lat, lon)
@@ -563,7 +695,8 @@ class SimpleCNN(nn.Module):
         d0 = self.decoder0(d1)
         return self.outputs(d0)     # poisson: log(expected strokes) | log_mse: z-scored log1p
 
-model = SimpleCNN(len(feature_name) * N_LAGS, n_lat, n_lon).to(DEVICE)
+N_IN = len(feature_name) * N_LAGS * (AGG_HOURS if HOURLY else 1)      # input channels
+model = SimpleCNN(N_IN, n_lat, n_lon).to(DEVICE)
 
 if LOSS == 'poisson':
     # Start from the domain-mean rate so early training isn't spent learning the overall level
@@ -674,7 +807,7 @@ run_meta = {'train_years': TRAIN_YEARS, 'val_years': list(VAL_YEARS), 'test_year
             'excluded_years': list(EXCLUDE_YEARS), 'features': list(feature_name), 'loss': LOSS,
             'log_features': list(LOG_USED), 'agg_hours': AGG_HOURS, 'months': list(ACTIVE_MONTHS),
             'test_months': list(TEST_MONTHS), 'norm': NORM, 'n_lags': N_LAGS, 'lag_control': bool(LAG_CONTROL),
-            'lead': LEAD,
+            'lead': LEAD, 'hourly': bool(HOURLY),
             'hyperparams': {'seed': SEED, 'batch_size': BATCH_SIZE, 'max_epochs': EPOCHS, 'patience': PATIENCE,
                             'lr': LR_USED, 'grad_clip': GRAD_CLIP},
             'model': {'name': type(model).__name__, 'source_md5': _model_md5,
@@ -699,7 +832,7 @@ else:
                  f"validation/test years (data leakage). Set RETRAIN = True.")
     changed = [k for k in ('train_years', 'features', 'loss', 'log_features', 'agg_hours', 'months')
                if saved_meta.get(k) != run_meta[k]]
-    changed += [k for k, default in (('n_lags', 1), ('lag_control', False), ('norm', 'month'),   # older passports
+    changed += [k for k, default in (('n_lags', 1), ('lag_control', False), ('norm', 'month'), ('hourly', False),
                                      ('target', 'wwlln'), ('init', 'scratch'), ('finetuned_from', None))
                 if saved_meta.get(k, default) != run_meta[k]]
     if changed:
@@ -794,6 +927,7 @@ def save_predictions(path, pred, pred_raw, obs, extra_attrs=None):
         'hyperparams': json.dumps(run_meta['hyperparams']), 'model': json.dumps(run_meta['model']),
         'training': json.dumps(run_meta.get('training')), 'run_tag': RUN_TAG, 'seed': SEED,
         'n_lags': N_LAGS, 'lag_control': int(LAG_CONTROL), 'lead': LEAD, 'target': TARGET,
+        'hourly_inputs': int(HOURLY),
         **({'ildn_box': json.dumps(list(ILDN_BOX)), 'init': run_meta.get('init')} if MASKED else {}),
         **(extra_attrs or {})})
     ds_out.to_netcdf(path)
@@ -811,7 +945,8 @@ if extra_years:
     if N_LAGS > 1 or LEAD:
         idx_extra = idx_extra[_has_hist[idx_extra]]
     obs_extra   = ds['ltg'].isel(time=idx_extra)
-    extra_X     = (to_tensor(zscore_X(ds_model[feature_name].isel(time=idx_extra))) if N_LAGS == 1 and not LEAD
+    extra_X     = (HX.take(idx_extra) if HOURLY
+                   else to_tensor(zscore_X(ds_model[feature_name].isel(time=idx_extra))) if N_LAGS == 1 and not LEAD
                    else stack_lags(idx_extra))
     pred_ex_raw = to_counts(predict_raw(extra_X), obs_extra)
     pred_ex     = np.interp(pred_ex_raw, qp, qo).reshape(pred_ex_raw.shape) if CALIBRATE else pred_ex_raw

@@ -146,6 +146,10 @@ LAG_RUNS = {
 LAG_CKPT = 'unet_12h_poisson{stag}_lags3_best.pt'     # + .json passport with "n_lags" (oldest slot first)
 
 PERCELL_FILE = 'percell_poisson_{season}_predictions.nc'                 # O1
+# LightGBM (train_lightgbm.py), scored next to the U-Net when its files exist; {intag} = the run's input set, e.g.
+# '_inoursburqir' (from --pred). In T3 and every item that uses c['M'].
+LGBM_FILES = {'LightGBM (cell)': 'lgbm_12h_poisson{intag}_cell_{season}_predictions.nc',
+              'LightGBM (cell + neighbourhood)': 'lgbm_12h_poisson{intag}_neigh_{season}_predictions.nc'}
 LEARNING_CURVE_FILES = {2: 'unet_12h_poisson_train2y_{season}_predictions.nc',
                         4: 'unet_12h_poisson_train4y_{season}_predictions.nc',
                         6: 'unet_12h_poisson_train6y_{season}_predictions.nc',
@@ -776,9 +780,13 @@ class Data:
     def prep(self):
         if 'prep' not in self._cache:
             p = self.pred()
-            if not self.prep_path or not os.path.exists(self.prep_path):
-                raise Missing(f"aggregated data file {self.prep_path} (train_unet.py builds it)")
-            ds = xr.open_dataset(self.prep_path)
+            # the aggregated file of the run's own input set (e.g. jones_israel_12h_ALL_inoursburqir.nc), so the
+            # baselines (climatology, persistence, CAPE × P) use exactly the model's windows; else the default file
+            path = run_inputs_path(self) or self.prep_path
+            if not path or not os.path.exists(path):
+                raise Missing(f"aggregated data file {path} (train_unet.py builds it)")
+            print(f"  data file (inputs, WWLLN, baselines): {os.path.basename(path)}", flush=True)
+            ds = xr.open_dataset(path)
             ds = ds.sel(lat=p.lat.values, lon=p.lon.values, method='nearest').load()
             ds = ds.assign_coords(lat=p.lat.values, lon=p.lon.values)
             self._cache['prep'] = ds
@@ -837,6 +845,18 @@ class Data:
         if os.path.exists(self.path(PERCELL_FILE)):
             pc = xr.open_dataset(self.path(PERCELL_FILE)).sel(time=te_times)
             M['Per-cell model'] = np.nan_to_num(pc['pred_count'].values.astype('float32'))
+        _intag = re.search(r'_(in(?:ours|burq|ir)+)(?=_)', os.path.basename(self.pred_path or ''))
+        for name, pat in LGBM_FILES.items():
+            path = self.path(pat.replace('{intag}', '_' + _intag.group(1) if _intag else ''))
+            if not os.path.exists(path):
+                continue
+            with xr.open_dataset(path) as lg:
+                if not np.isin(te_times, lg.time.values).all():
+                    print(f"  {os.path.basename(path)} does not cover the test windows — '{name}' left out", flush=True)
+                    continue
+                lg = lg.sel(time=te_times)
+                M[name] = np.nan_to_num(lg['pred_count'].values.astype('float32'))
+                RAW[name] = np.nan_to_num(lg['pred_count_raw'].values.astype('float32'))
         c['M'], c['RAW'] = M, RAW
         c['clim_by_month'] = clim
         # land / sea, cell area (km²) and the unit conversion strokes/window → strokes km⁻² yr⁻¹
@@ -1056,6 +1076,8 @@ class ModelCtx:
             raise Missing(f'checkpoint {ckpt}')
         if (D.A.get('loss') or 'poisson') != 'poisson':
             raise Missing('a Poisson model (this item reads the model output as a Poisson rate)')
+        if D.A.get('hourly_inputs'):
+            raise Missing('a run with window-mean inputs (this item rebuilds 12-h mean inputs; not for --hourly runs)')
         ns = {'nn': nn, 'torch': torch}
         exec(cfg['_model_src'], ns)
         feats = list(D.A.get('features') or cfg['feature_name'])

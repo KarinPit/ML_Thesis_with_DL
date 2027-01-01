@@ -21,9 +21,11 @@ from thesis_figures.common import *    # noqa: F401,F403  settings, data loading
 import thesis_figures.common as C      # run-time settings: C.MONTHS, C.VAL_MODE, C.OUT_DIR
 
 T3_TITLE = ('Table 3', 'Scores of the U-Net and the Baselines on the Test Year')   # None: no title
-T3_MODELS = ['U-Net', 'U-Net (raw)', 'Per-cell model', 'CAPE × P', 'Persistence', 'Climatology']   # if present
+T3_MODELS = ['U-Net', 'U-Net (raw)', 'LightGBM (cell)', 'LightGBM (cell + neighbourhood)', 'Per-cell model',
+             'CAPE × P', 'Persistence', 'Climatology']   # if present (LightGBM: train_lightgbm.py)
 T3_NAMES = {'U-Net (raw)': 'U-Net, uncalibrated'}            # how a model is called in the table
-T3_GAIN_OVER = ['CAPE × P', 'Persistence']                   # paired FSS gain of the U-Net, given in the note
+T3_GAIN_OVER = ['LightGBM (cell)', 'LightGBM (cell + neighbourhood)', 'CAPE × P', 'Persistence']   # paired FSS
+                                                             # gain of the U-Net, given in the note (if present)
 T3_WORD_WIDTHS = [1.30, 1.04, 1.04, 0.48, 0.48, 0.48, 0.78, 0.67]   # inches, Word table (sum ≤ 6.27)
 
 
