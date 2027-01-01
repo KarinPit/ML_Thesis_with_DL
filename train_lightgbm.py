@@ -26,6 +26,9 @@ exist (train_unet.py --inputs ours+burq+ir builds it):
     python train_lightgbm.py --features cell
     python train_lightgbm.py --features neigh
     python train_lightgbm.py --features cell --show-test     # test-year scores, once, for the final model
+    python train_lightgbm.py --features neigh --shap-only    # only the TreeSHAP importance, with the saved model
+TreeSHAP is slow for many large trees, so it runs on --shap-rows random test rows (default 20,000; the same rows
+for cell and neigh), in pieces, and prints its progress.
 """
 import argparse, json, os, sys, time, datetime
 import numpy as np
@@ -43,12 +46,17 @@ ap.add_argument('--features', choices=['cell', 'neigh'], default='cell',
 ap.add_argument('--inputs', default='ours+burq+ir', help='input set, as train_unet.py --inputs (default: the final 15)')
 ap.add_argument('--data-dir', help='data folder (default: DATA_DIR of train_unet.py)')
 ap.add_argument('--show-test', action='store_true', help='also print the test-year scores (only for the final model)')
+ap.add_argument('--shap-only', action='store_true',
+                help='only the TreeSHAP importance, with the saved model (_model.txt): no training, no predictions')
+ap.add_argument('--shap-rows', type=int, default=20_000,
+                help='test rows (cell-windows) for the TreeSHAP importance (default 20,000)')
 args = ap.parse_args()
 
 # ── settings ───────────────────────────────────────────────────────────────────────────────
 ZERO_FRAC   = 0.1            # share of the rows without lightning that is kept for training / early stopping
 NEIGH_SIZES = [3, 7]         # --features neigh: neighbourhood means over these squares (cells)
-SHAP_ROWS   = 200_000        # test rows (cell-windows) for the TreeSHAP importance
+SHAP_ROWS   = args.shap_rows # test rows (cell-windows) for the TreeSHAP importance; the same rows for cell and neigh
+SHAP_CHUNK  = 2_000          # rows per TreeSHAP call (progress is printed after each)
 PARAMS = {'objective': 'poisson', 'metric': 'poisson', 'learning_rate': 0.05, 'num_leaves': 127,
           'min_data_in_leaf': 500, 'feature_fraction': 0.8, 'bagging_fraction': 0.8, 'bagging_freq': 1,
           'lambda_l2': 1.0, 'verbose': -1}
@@ -196,10 +204,58 @@ def save(path, pred, raw, widx, extra=None):
     print(f"Saved → {path}", flush=True)
 
 
+# ── TreeSHAP importance on the test year (log of the expected strokes), grouped by input ────────────
+def shap_importance(booster):
+    """mean |SHAP| of every input (its cell column + its 3 × 3 and 7 × 7 columns), on SHAP_ROWS random test rows"""
+    n_it = booster.best_iteration if booster.best_iteration > 0 else booster.current_iteration()   # loaded model: -1
+    ncell = n_lat * n_lon
+    pick = np.sort(np.random.default_rng(SEED + 1).choice(len(idx_test) * ncell,      # own generator: the same
+                                                           size=min(SHAP_ROWS, len(idx_test) * ncell), replace=False))
+    w_of, c_of = pick // ncell, pick % ncell                                            # rows for cell and neigh
+    Xs = np.concatenate([rows(idx_test[[w]])[c_of[w_of == w]] for w in np.unique(w_of)])
+    ys = np.concatenate([y_all[idx_test[w]].ravel()[c_of[w_of == w]] for w in np.unique(w_of)])
+    print(f"\nTreeSHAP on {len(ys):,} random test rows ({n_it} trees; {SHAP_CHUNK:,} rows at a time) …", flush=True)
+    contrib, err, ts = [], 0.0, time.time()
+    for k in range(0, len(ys), SHAP_CHUNK):
+        x = Xs[k:k + SHAP_CHUNK]
+        c = booster.predict(x, num_iteration=n_it, pred_contrib=True)
+        err = max(err, float(np.abs(c.sum(1) - booster.predict(x, num_iteration=n_it, raw_score=True)).max()))
+        contrib.append(c[:, :-1])                                                # the last column is the base value
+        done = min(k + SHAP_CHUNK, len(ys)); el = time.time() - ts
+        print(f"\r  {done:,}/{len(ys):,} rows, {el / 60:.1f} min, about {el / done * (len(ys) - done) / 60:.1f} min left   ",
+              end='', flush=True)
+    contrib = np.concatenate(contrib)
+    print(f"\n  check: SHAP values + base value = the model's log output within {err:.1e}", flush=True)
+    grp = {v: contrib[:, [k for k, g in enumerate(GROUP) if g == v]].sum(1) for v in FEATS}    # SHAP values add up
+    imp_all = {v: float(np.abs(grp[v]).mean()) for v in FEATS}
+    imp_ltg = {v: float(np.abs(grp[v][ys > 0]).mean()) if (ys > 0).any() else None for v in FEATS}
+    gain = booster.feature_importance('gain', iteration=n_it)
+    gain_g = {v: float(sum(g for g, n in zip(gain, GROUP) if n == v)) for v in FEATS}
+    tot = sum(imp_all.values())
+    print("  mean |SHAP| per input (log of the expected strokes), share of the total:")
+    for v in sorted(FEATS, key=lambda v: -imp_all[v]):
+        print(f"    {v:<34} {imp_all[v]:.4f}  ({100 * imp_all[v] / tot:4.1f} %)", flush=True)
+    json.dump({'run': RUN, 'features': args.features, 'scale': 'log of the expected strokes per cell and window (TreeSHAP)',
+               'n_rows': int(len(ys)), 'n_rows_lightning': int((ys > 0).sum()),
+               'mean_abs_shap': imp_all, 'mean_abs_shap_lightning_rows': imp_ltg, 'gain': gain_g,
+               'best_iteration': int(n_it)}, open(OUT('_shap.json'), 'w'), indent=1)
+    print(f"Saved → {OUT('_shap.json')}", flush=True)
+
+
 # ── training ───────────────────────────────────────────────────────────────────────────────
 import lightgbm as lgb
 rng = np.random.default_rng(SEED)
 t0 = time.time()
+if args.shap_only:
+    if not os.path.exists(OUT('_model.txt')):
+        sys.exit(f"{OUT('_model.txt')} not found — run python train_lightgbm.py --features {args.features} "
+                 f"--inputs {args.inputs} first")
+    booster = lgb.Booster(model_file=OUT('_model.txt'))
+    print(f"--shap-only: the saved model {os.path.basename(OUT('_model.txt'))} ({booster.current_iteration()} trees); "
+          f"no training, no predictions", flush=True)
+    shap_importance(booster)
+    print(f"Done in {time.time() - t0:.0f} s", flush=True)
+    sys.exit(0)
 print("Building the rows (cell-windows):", flush=True)
 Xtr, ytr, wtr = sampled(idx_train, rng, 'training')
 Xva, yva, wva = sampled(idx_val, rng, 'early stopping (validation years)')
@@ -248,29 +304,5 @@ if args.show_test:
 else:
     print(f"\n  Test year {TEST_YEARS}: predictions saved, scores not shown (--show-test, once, for the final model)")
 
-# ── TreeSHAP importance on the test year (log of the expected strokes), grouped by input ────────────
-print(f"\nTreeSHAP on {SHAP_ROWS:,} random test rows …", flush=True)
-ncell = n_lat * n_lon
-pick = np.sort(rng.choice(len(idx_test) * ncell, size=min(SHAP_ROWS, len(idx_test) * ncell), replace=False))
-w_of, c_of = pick // ncell, pick % ncell
-Xs = np.concatenate([rows(idx_test[[w]])[c_of[w_of == w]] for w in np.unique(w_of)])
-ys = np.concatenate([y_all[idx_test[w]].ravel()[c_of[w_of == w]] for w in np.unique(w_of)])
-contrib = booster.predict(Xs, num_iteration=booster.best_iteration, pred_contrib=True)
-raw_log = booster.predict(Xs, num_iteration=booster.best_iteration, raw_score=True)
-print(f"  check: SHAP values + base value = the model's log output within {np.abs(contrib.sum(1) - raw_log).max():.1e}",
-      flush=True)
-contrib = contrib[:, :-1]                                                    # the last column is the base value
-grp = {v: contrib[:, [k for k, g in enumerate(GROUP) if g == v]].sum(1) for v in FEATS}      # SHAP values add up
-imp_all = {v: float(np.abs(grp[v]).mean()) for v in FEATS}
-imp_ltg = {v: float(np.abs(grp[v][ys > 0]).mean()) if (ys > 0).any() else None for v in FEATS}
-gain = booster.feature_importance('gain', iteration=booster.best_iteration)
-gain_g = {v: float(sum(g for g, n in zip(gain, GROUP) if n == v)) for v in FEATS}
-tot = sum(imp_all.values())
-print("  mean |SHAP| per input (log of the expected strokes), share of the total:")
-for v in sorted(FEATS, key=lambda v: -imp_all[v]):
-    print(f"    {v:<34} {imp_all[v]:.4f}  ({100 * imp_all[v] / tot:4.1f} %)", flush=True)
-json.dump({'run': RUN, 'features': args.features, 'scale': 'log of the expected strokes per cell and window (TreeSHAP)',
-           'n_rows': int(len(ys)), 'n_rows_lightning': int((ys > 0).sum()),
-           'mean_abs_shap': imp_all, 'mean_abs_shap_lightning_rows': imp_ltg, 'gain': gain_g,
-           'best_iteration': int(booster.best_iteration)}, open(OUT('_shap.json'), 'w'), indent=1)
-print(f"Saved → {OUT('_shap.json')}\nDone in {time.time() - t0:.0f} s", flush=True)
+shap_importance(booster)
+print(f"Done in {time.time() - t0:.0f} s", flush=True)

@@ -52,6 +52,7 @@ MODULES = {
     'O3': 'o3_receptive_field',
     'O4': 'o4_day_night',
     'P2': 'p2_figure2_pieces',     # pieces for the hand-made Figure 2 (only with --only P2)
+    'P3': 'p3_lightgbm_fss',       # paper: FSS of the LightGBM models through the test year (only with --only P3)
 }
 
 

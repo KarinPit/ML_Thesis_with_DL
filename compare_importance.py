@@ -38,9 +38,10 @@ args.numbers = args.numbers or os.path.join(HERE, 'figures', f'thesis{TAG}_ALL',
 args.run = f'lgbm_12h_poisson{TAG}_{{features}}_ALL_shap.json'
 data_dir = args.data_dir or read_train_config(os.path.join(HERE, 'train_unet.py')).get('DATA_DIR', 'data')
 
-COLS = [('U-Net', '#519F3E', 'SHAP, domain-mean density'),
-        ('LightGBM, cell', '#8C613C', 'TreeSHAP, log rate per cell'),
-        ('LightGBM, cell + neighbourhood', '#B07AA1', 'TreeSHAP, log rate per cell')]
+COLS = [('U-Net', '#519F3E', '(a) U-Net\nSHAP, domain-mean density'),          # (model, colour, panel title)
+        ('LightGBM, cell', '#8C613C', '(b) LightGBM, cell inputs only\nTreeSHAP, log rate per cell'),
+        ('LightGBM, cell + neighbourhood', '#B07AA1',
+         '(c) LightGBM, cell inputs + their\nmeans over 3 × 3 and 7 × 7 cells\nTreeSHAP, log rate per cell')]
 
 imp = {}
 if not os.path.exists(args.numbers):
@@ -93,8 +94,7 @@ with plt.rc_context({'font.family': serif, 'mathtext.fontset': 'stix', 'font.siz
         for yy, v, val in zip(y, inputs, vals):
             ax.text(val + xmax * 0.01, yy, f"{rank[n][v]}", va='center', fontsize=7, color='0.25')
         ax.set_xlim(0, xmax); ax.invert_yaxis() if k == 0 else None
-        label = n.replace(', cell + ', ',\ncell + ')          # outside the f-string: Python < 3.12 allows no '\\' there
-        ax.set_title(f"({'abc'[k]}) {label}\n{what}", loc='left', fontsize=8.5)
+        ax.set_title(what, loc='left', fontsize=8, linespacing=1.15)
         ax.set_xlabel('Share of the total (%)')
     np.atleast_1d(axs)[0].set_yticks(y)
     np.atleast_1d(axs)[0].set_yticklabels([NICE.get(v, v) for v in inputs])

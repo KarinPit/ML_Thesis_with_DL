@@ -51,4 +51,5 @@ To change how a figure looks, edit its file below. Colours, sizes, fonts and the
     O3   o3_receptive_field.py              Optional O3: receptive field
     O4   o4_day_night.py                    Optional O4: FSS by window start time (day / night)
     P2   p2_figure2_pieces.py               Pieces for the hand-made Figure 2 (PowerPoint); only with --only P2
+    P3   p3_lightgbm_fss.py                 Paper: FSS of LightGBM (cell; cell + neighbourhood), running mean; --only P3
 """
