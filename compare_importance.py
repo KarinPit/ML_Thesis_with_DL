@@ -93,7 +93,8 @@ with plt.rc_context({'font.family': serif, 'mathtext.fontset': 'stix', 'font.siz
         for yy, v, val in zip(y, inputs, vals):
             ax.text(val + xmax * 0.01, yy, f"{rank[n][v]}", va='center', fontsize=7, color='0.25')
         ax.set_xlim(0, xmax); ax.invert_yaxis() if k == 0 else None
-        ax.set_title(f"({'abc'[k]}) {n.replace(', cell + ', ',\ncell + ')}\n{what}", loc='left', fontsize=8.5)
+        label = n.replace(', cell + ', ',\ncell + ')          # outside the f-string: Python < 3.12 allows no '\\' there
+        ax.set_title(f"({'abc'[k]}) {label}\n{what}", loc='left', fontsize=8.5)
         ax.set_xlabel('Share of the total (%)')
     np.atleast_1d(axs)[0].set_yticks(y)
     np.atleast_1d(axs)[0].set_yticklabels([NICE.get(v, v) for v in inputs])
