@@ -27,6 +27,8 @@ Input files (per year, all in data/):
                                     made by download_burq_vars.py, the predictors of Burq et al. 2026)
   mergir_{year}.nc                → tb_mean, tb_min, cold_frac (optional — NaN if absent; cloud-top
                                     brightness temperature from GPM_MERGIR, made by download_mergir.py)
+  merra2_aer_{year}.nc            → aod_total, aod_dust, aod_seasalt, aod_sulfate, aod_oc, aod_bc (optional —
+                                    NaN if absent; aerosol optical depth from MERRA-2, made by download_merra2_aer.py)
 
 Output (one file per year):
   data/jones_israel_{year}.nc
@@ -82,6 +84,7 @@ def build_year(year: int, allow_gaps: bool = False) -> xr.Dataset:
     lightning_path      = os.path.join(DATA_DIR, f'wwln_on_era5_grid_{year}.nc')
     burq_path           = os.path.join(DATA_DIR, f'burq_vars_{year}.nc')
     mergir_path         = os.path.join(DATA_DIR, f'mergir_{year}.nc')
+    merra2_path         = os.path.join(DATA_DIR, f'merra2_aer_{year}.nc')
 
     # ── Check required files (lightning is optional) ───────────────────────────
     required = [jones_single_path, jones_pressure_path, imerg_path]
@@ -114,7 +117,11 @@ def build_year(year: int, allow_gaps: bool = False) -> xr.Dataset:
     if ds_mergir is None:
         print(f"  NOTE {year}: {os.path.basename(mergir_path)} not found — tb_mean, tb_min, cold_frac will be NaN "
               f"(python download_mergir.py --years {year})")
-    sources = [d for d in (ds_jones_s, ds_jones_p, ds_imerg, ds_light, ds_burq, ds_mergir) if d is not None]
+    ds_merra   = xr.open_dataset(merra2_path, chunks={'time': CHUNK}) if os.path.exists(merra2_path) else None
+    if ds_merra is None:
+        print(f"  NOTE {year}: {os.path.basename(merra2_path)} not found — the aerosol optical depths will be NaN "
+              f"(python download_merra2_aer.py --years {year})")
+    sources = [d for d in (ds_jones_s, ds_jones_p, ds_imerg, ds_light, ds_burq, ds_mergir, ds_merra) if d is not None]
 
     # ── Use Jones single-level grid as reference (ERA5 0.25°) ─────────────────
     times = ds_jones_s.time.values
@@ -154,6 +161,8 @@ def build_year(year: int, allow_gaps: bool = False) -> xr.Dataset:
         ds_burq = align(ds_burq)                 # months not computed yet stay NaN
     if ds_mergir is not None:
         ds_mergir = align(ds_mergir)             # only covers 29.75–43.25°N, 9.75–39.25°E; NaN elsewhere
+    if ds_merra is not None:
+        ds_merra = align(ds_merra)               # the same cells as GPM_MERGIR; NaN elsewhere
 
     # ── Helper: safely extract a variable (returns NaN array if missing) ─────────
     def get_sl(name, alt=None):
@@ -227,6 +236,12 @@ def build_year(year: int, allow_gaps: bool = False) -> xr.Dataset:
     tb_mean   = get_mergir('tb_mean')
     tb_min    = get_mergir('tb_min')
     cold_frac = get_mergir('cold_frac')
+
+    # ── Aerosol optical depth at 550 nm (download_merra2_aer.py, MERRA-2) ─────
+    AOD = {'aod_total': 'Total', 'aod_dust': 'Dust', 'aod_seasalt': 'Sea-salt', 'aod_sulfate': 'Sulfate',
+           'aod_oc': 'Organic-carbon', 'aod_bc': 'Black-carbon'}
+    aod = {v: (ds_merra[v].astype('float32').data if ds_merra is not None and v in ds_merra else nan_field())
+           for v in AOD}
 
     # ── Precipitation (IMERG) ─────────────────────────────────────────────────
     precip_var = 'precipitation' if 'precipitation' in ds_imerg else list(ds_imerg.data_vars)[0]
@@ -316,6 +331,8 @@ def build_year(year: int, allow_gaps: bool = False) -> xr.Dataset:
         'tb_mean':                   da(tb_mean,   'K',     'Mean IR brightness temperature (GPM_MERGIR)'),
         'tb_min':                    da(tb_min,    'K',     'Coldest IR brightness temperature in the cell'),
         'cold_frac':                 da(cold_frac, '1',     'Fraction of the cell colder than 235 K'),
+        # ── Aerosol optical depth at 550 nm (MERRA-2) ───────────────────────
+        **{v: da(a, '1', f'{AOD[v]} aerosol optical depth at 550 nm (MERRA-2)') for v, a in aod.items()},
         # ── Target ──────────────────────────────────────────────────────────
         'ltg':                       da(ltg,     'count',   'Lightning count (WWLN)'),
     }

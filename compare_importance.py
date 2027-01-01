@@ -12,7 +12,7 @@ Inputs (in the repo folder, on EC2):
 Outputs: figures/paper/importance_unet_lightgbm.png / .pdf / .csv, and the ranks printed in the terminal.
 
     python compare_importance.py
-    python compare_importance.py --numbers figures/thesis_inoursburqir_ALL/thesis_numbers.json --data-dir data
+    python compare_importance.py --inputs ours+burq+ir+aer          # the run with the aerosols
 """
 import argparse, json, os, sys
 import numpy as np
@@ -27,11 +27,15 @@ sys.path.insert(0, HERE)
 from thesis_figures.common import NICE, read_train_config
 
 ap = argparse.ArgumentParser()
-ap.add_argument('--numbers', default=os.path.join(HERE, 'figures', 'thesis_inoursburqir_ALL', 'thesis_numbers.json'))
+ap.add_argument('--inputs', default='ours+burq+ir', help="input set, as train_unet.py --inputs (e.g. 'ours+burq+ir+aer')")
+ap.add_argument('--numbers', help='thesis_numbers.json with the U-Net SHAP (default: that of the input set)')
 ap.add_argument('--data-dir', help='data folder (default: DATA_DIR of train_unet.py)')
-ap.add_argument('--run', default='lgbm_12h_poisson_inoursburqir_{features}_ALL_shap.json')
 ap.add_argument('--out-dir', default=os.path.join(HERE, 'figures', 'paper'))
 args = ap.parse_args()
+TAG = {'ours': '', 'burq': '_inburq', 'ours+burq': '_inoursburq', 'ours+burq+ir': '_inoursburqir',
+       'ours+burq+ir+aer': '_inoursburqiraer'}[args.inputs]
+args.numbers = args.numbers or os.path.join(HERE, 'figures', f'thesis{TAG}_ALL', 'thesis_numbers.json')
+args.run = f'lgbm_12h_poisson{TAG}_{{features}}_ALL_shap.json'
 data_dir = args.data_dir or read_train_config(os.path.join(HERE, 'train_unet.py')).get('DATA_DIR', 'data')
 
 COLS = [('U-Net', '#519F3E', 'SHAP, domain-mean density'),
@@ -64,7 +68,7 @@ for v in inputs:
                  **{f'{n}: % of total': round(share[n][v], 1) for n in imp}})
 df = pd.DataFrame(rows)
 os.makedirs(args.out_dir, exist_ok=True)
-df.to_csv(os.path.join(args.out_dir, 'importance_unet_lightgbm.csv'), index=False)
+df.to_csv(os.path.join(args.out_dir, f'importance_unet_lightgbm{TAG}.csv'), index=False)
 print("\nRank (share of the total) of every input, in the U-Net's order:")
 print(f"  {'input':<34}" + ''.join(f'{n:>35}' for n in imp))
 for v in inputs:
@@ -95,6 +99,6 @@ with plt.rc_context({'font.family': serif, 'mathtext.fontset': 'stix', 'font.siz
     np.atleast_1d(axs)[0].set_yticklabels([NICE.get(v, v) for v in inputs])
     fig.tight_layout()
     for ext in ('png', 'pdf'):
-        fig.savefig(os.path.join(args.out_dir, f'importance_unet_lightgbm.{ext}'), dpi=300, bbox_inches='tight')
-print(f"\nSaved → {os.path.join(args.out_dir, 'importance_unet_lightgbm.png')} / .pdf / .csv"
+        fig.savefig(os.path.join(args.out_dir, f'importance_unet_lightgbm{TAG}.{ext}'), dpi=300, bbox_inches='tight')
+print(f"\nSaved → {os.path.join(args.out_dir, f'importance_unet_lightgbm{TAG}.png')} / .pdf / .csv"
       "\n(numbers next to the bars: the rank of the input in that model)")

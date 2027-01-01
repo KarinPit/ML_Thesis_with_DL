@@ -83,6 +83,8 @@ INPUTS     = 'ours'            # which inputs the model sees (--inputs):
                                #   'ours+burq+ir' = those 12 plus 3 from the satellite infrared (GPM_MERGIR,
                                #                 download_mergir.py): mean and coldest cloud-top temperature,
                                #                 share of cloud tops colder than 235 K (15 inputs)
+                               #   'ours+burq+ir+aer' = those 15 plus 4 aerosol optical depths from MERRA-2
+                               #                 (download_merra2_aer.py): total, dust, sea salt, sulfate (19 inputs)
 
 NORM       = 'all'             # how inputs are standardised (z-score):
                                #   'all'   = one mean and std per input, over all months of the training years:
@@ -123,9 +125,9 @@ _ap.add_argument('--seed', type=int, help='SEED: random seed')
 _ap.add_argument('--norm', choices=['all', 'month'], help="NORM: 'all' (one mean/std) or 'month' (per calendar month)")
 _ap.add_argument('--months', type=int, nargs='+', help='ACTIVE_MONTHS, e.g. --months 10 11 12 (the Oct–Dec run)')
 _ap.add_argument('--retrain', action='store_true', help='RETRAIN = True')
-_ap.add_argument('--inputs', choices=['ours', 'burq', 'ours+burq', 'ours+burq+ir'],
+_ap.add_argument('--inputs', choices=['ours', 'burq', 'ours+burq', 'ours+burq+ir', 'ours+burq+ir+aer'],
                  help="INPUTS: 'ours' (the 8 so far), 'burq' (Burq et al. 2026), 'ours+burq' (12), "
-                      "'ours+burq+ir' (12 + cloud-top temperature, 15)")
+                      "'ours+burq+ir' (12 + cloud-top temperature, 15), 'ours+burq+ir+aer' (15 + aerosols, 19)")
 _ap.add_argument('--target', choices=['wwlln', 'ildn'],
                  help="TARGET: 'wwlln' (default) or 'ildn' (the Israeli network; run process_ildn.py first)")
 _ap.add_argument('--finetune-last', type=int, metavar='N',
@@ -172,7 +174,7 @@ SEASON     = ('OND' if ACTIVE_MONTHS == [10, 11, 12] else 'ALL' if ACTIVE_MONTHS
 SEASON_TAG = '' if SEASON == 'OND' else f'_{SEASON}'          # in checkpoint names (Oct–Dec names unchanged)
 CACHE_SEASON = 'ALL' if TEST_MONTHS == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] else SEASON   # training + test months
 INPUT_TAG  = {'ours': '', 'burq': '_inburq', 'ours+burq': '_inoursburq',
-              'ours+burq+ir': '_inoursburqir'}[INPUTS]                            # '' keeps the old file names
+              'ours+burq+ir': '_inoursburqir', 'ours+burq+ir+aer': '_inoursburqiraer'}[INPUTS]                            # '' keeps the old file names
 PREP_PATH  = f'{DATA_DIR}/jones_israel_{AGG_HOURS}h_{CACHE_SEASON}{INPUT_TAG}.nc'  # cached aggregated file (one per window length and input set)
 
 # '' for the main run; e.g. '_lags3', '_lags3ctrl', '_train4y', '_seed14', '_lags3_seed14', '_inburq',
@@ -237,14 +239,16 @@ OUR_INPUTS   = ['precipitation', 'total_totals_index', 'ciwc500',
                 'total_column_cloud_liquid_water', 'lsm']
 BURQ_INPUTS  = ['cp', 'mu_li', 'mu_mixr', 'rh_500_850', 'lsm']
 IR_INPUTS    = ['tb_mean', 'tb_min', 'cold_frac']
+AER_INPUTS   = ['aod_total', 'aod_dust', 'aod_seasalt', 'aod_sulfate']   # MERRA-2 (download_merra2_aer.py)
 feature_name = (OUR_INPUTS if INPUTS == 'ours' else BURQ_INPUTS if INPUTS == 'burq'
                 else OUR_INPUTS + ['cp', 'mu_li', 'mu_mixr', 'rh_500_850'] if INPUTS == 'ours+burq'
-                else OUR_INPUTS + ['cp', 'mu_li', 'mu_mixr', 'rh_500_850'] + IR_INPUTS)
+                else OUR_INPUTS + ['cp', 'mu_li', 'mu_mixr', 'rh_500_850'] + IR_INPUTS if INPUTS == 'ours+burq+ir'
+                else OUR_INPUTS + ['cp', 'mu_li', 'mu_mixr', 'rh_500_850'] + IR_INPUTS + AER_INPUTS)
 output_name  = ['ltg']
 
 # skewed inputs (mostly near 0, a few very large values) get log(1 + x); only those among the inputs are used
 LOG_FEATURES = ['cape', 'precipitation', 'total_column_cloud_ice_water',
-                'ciwc500', 'total_column_cloud_liquid_water', 'cp']
+                'ciwc500', 'total_column_cloud_liquid_water', 'cp'] + AER_INPUTS   # aerosol optical depths: skewed too
 LOG_USED     = [v for v in LOG_FEATURES if v in feature_name]
 LOG_TARGET   = (LOSS == 'log_mse')     # 'poisson' and 'mse' work on raw counts
 WCD_MIN      = -2000.0

@@ -164,7 +164,9 @@ NICE = {'precipitation': 'Precipitation (IMERG)', 'total_totals_index': 'Total T
         'cp': 'Convective precipitation (ERA5)', 'mu_li': 'Most-unstable lifted index',
         'mu_mixr': 'Most-unstable mixing ratio', 'rh_500_850': 'Mean RH 850–500 hPa',
         'tb_mean': 'Cloud-top temperature, mean', 'tb_min': 'Cloud-top temperature, coldest',
-        'cold_frac': 'Share of cloud tops < 235 K'}
+        'cold_frac': 'Share of cloud tops < 235 K',
+        'aod_total': 'Aerosol optical depth, total', 'aod_dust': 'Aerosol optical depth, dust',
+        'aod_seasalt': 'Aerosol optical depth, sea salt', 'aod_sulfate': 'Aerosol optical depth, sulfate'}
 SOURCE = {   # T1: dataset, units, native resolution
     'precipitation': ('IMERG (NASA GPM)', 'mm h⁻¹', '0.1°, 30 min'),
     'total_totals_index': ('ERA5', 'K', '0.25°, 1 h'),
@@ -181,6 +183,7 @@ SOURCE = {   # T1: dataset, units, native resolution
     'tb_mean': ('GPM_MERGIR (infrared)', 'K', '4 km, one image per hour'),
     'tb_min': ('GPM_MERGIR (infrared)', 'K', '4 km, one image per hour'),
     'cold_frac': ('GPM_MERGIR (infrared)', '0–1', '4 km, one image per hour'),
+    **{v: ('MERRA-2 (aerosol)', '–', '0.5° × 0.625°, 1 h') for v in ('aod_total', 'aod_dust', 'aod_seasalt', 'aod_sulfate')},
 }
 
 # figure sizes (inches): AGU/AMS single column ≈ 3.5, full width ≈ 7.2
@@ -845,7 +848,7 @@ class Data:
         if os.path.exists(self.path(PERCELL_FILE)):
             pc = xr.open_dataset(self.path(PERCELL_FILE)).sel(time=te_times)
             M['Per-cell model'] = np.nan_to_num(pc['pred_count'].values.astype('float32'))
-        _intag = re.search(r'_(in(?:ours|burq|ir)+)(?=_)', os.path.basename(self.pred_path or ''))
+        _intag = re.search(r'_(in(?:ours|burq|ir|aer)+)(?=_)', os.path.basename(self.pred_path or ''))
         for name, pat in LGBM_FILES.items():
             path = self.path(pat.replace('{intag}', '_' + _intag.group(1) if _intag else ''))
             if not os.path.exists(path):
@@ -1048,10 +1051,10 @@ def _cases_figure(D, c, idx, name, caption, row_labels=None, cmap=None, density=
 def run_inputs_path(D):
     """the aggregated file of the run's input set, e.g. jones_israel_12h_ALL_inoursburqir.nc (D.prep() reads the
     file of the default input set in train_unet.py, which lacks Burq's and the cloud-top inputs); None if absent"""
-    m = re.search(r'_(in(?:ours|burq|ir)+)(?=_)', os.path.basename(D.pred_path or ''))
+    m = re.search(r'_(in(?:ours|burq|ir|aer)+)(?=_)', os.path.basename(D.pred_path or ''))
     if not m or not D.prep_path:
         return None
-    path = re.sub(r'(_in(?:ours|burq|ir)+)?\.nc$', f'_{m.group(1)}.nc', D.prep_path)
+    path = re.sub(r'(_in(?:ours|burq|ir|aer)+)?\.nc$', f'_{m.group(1)}.nc', D.prep_path)
     return path if os.path.exists(path) else None
 
 
