@@ -7,8 +7,8 @@ depth and gives it every hour, globally, on a 0.5° × 0.625° grid (about 55 km
 NASA archive (GES DISC) as IMERG and GPM_MERGIR, so the same Earthdata login (~/.netrc) works, and the same
 OPeNDAP servers and connection fixes as download_mergir.py are used.
 
-Variables (one file per year: data/merra2_aer_{year}.nc, hourly, the 0.25° cells of download_mergir.py, 29.75–43.25°N,
-9.75–39.25°E; build_jones_netcdf.py adds them to the model's data files):
+Variables (one file per year: data/merra2_aer_{year}.nc, hourly, the 0.25° cells of the whole merged file,
+28–43.25°N, 0–39.25°E; build_jones_netcdf.py adds them to the model's data files):
   aod_total    total aerosol optical depth at 550 nm           (MERRA-2 TOTEXTTAU)
   aod_dust     dust aerosol optical depth at 550 nm            (DUEXTTAU)
   aod_seasalt  sea-salt aerosol optical depth at 550 nm        (SSEXTTAU)
@@ -65,7 +65,9 @@ VARS = {                                 # MERRA-2 name → (name here, long nam
     'OCEXTTAU':  ('aod_oc',      'Organic-carbon aerosol optical depth at 550 nm (MERRA-2)'),
     'BCEXTTAU':  ('aod_bc',      'Black-carbon aerosol optical depth at 550 nm (MERRA-2)'),
 }
-TLATS, TLONS = M.TLATS, M.TLONS          # the 0.25° cell centres of download_mergir.py (29.75–43.25°N, 9.75–39.25°E)
+# the 0.25° cell centres of the whole merged file (jones_israel_all_years.nc): 28–43.25°N, 0–39.25°E
+TLATS = np.round(np.arange(28.0, 43.25 + 0.001, 0.25), 2)
+TLONS = np.round(np.arange(0.0, 39.25 + 0.001, 0.25), 2)
 WORKERS = 6                              # days requested at the same time
 _stream_of_month = {}                    # (year, month) → the stream number that worked
 

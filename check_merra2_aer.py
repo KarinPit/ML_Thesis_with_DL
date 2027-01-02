@@ -4,7 +4,7 @@ and, with --merged, the aerosol variables in the merged file of build_jones_netc
 
 Per year file:
   time       every hour once, on the hour, no gaps (8760 or 8784 hours for a whole year)
-  grid       the 0.25° cells 29.75–43.25°N, 9.75–39.25°E
+  grid       the 0.25° cells 28–43.25°N, 0–39.25°E (the whole merged file)
   NaN        per variable (there should be none)
   values     negative values (impossible), min / mean / 99.9th percentile / max, hours above 5 (very rare; real
              dust storms over the region can reach 3–5)
@@ -25,11 +25,10 @@ import xarray as xr
 
 VARS = ['aod_total', 'aod_dust', 'aod_seasalt', 'aod_sulfate', 'aod_oc', 'aod_bc']
 SPECIES = VARS[1:]
-TLATS = np.round(np.arange(29.75, 43.25 + 0.001, 0.25), 2)
-TLONS = np.round(np.arange(9.75, 39.25 + 0.001, 0.25), 2)
+TLATS = np.round(np.arange(28.0, 43.25 + 0.001, 0.25), 2)      # as download_merra2_aer.py: the whole merged file
+TLONS = np.round(np.arange(0.0, 39.25 + 0.001, 0.25), 2)
 HIGH = 5.0                     # AOD above this is reported (not necessarily wrong)
 TOL_TOTAL = 0.05               # |total − sum of species| / total above this is reported
-MODEL_BOX = (30.25, 43.0, 10.0, 38.75)          # the U-Net's grid: lat lo, lat hi, lon lo, lon hi
 
 ap = argparse.ArgumentParser()
 ap.add_argument('--data-dir', default='data')
@@ -85,7 +84,7 @@ for year in years:
     lat, lon = ds.latitude.values, ds.longitude.values
     if len(lat) != len(TLATS) or not np.allclose(lat, TLATS) or len(lon) != len(TLONS) or not np.allclose(lon, TLONS):
         problem(f"{year}: grid {lat.min()}–{lat.max()}°N ({len(lat)}), {lon.min()}–{lon.max()}°E ({len(lon)}) "
-                f"is not the expected 29.75–43.25°N (55), 9.75–39.25°E (119)")
+                f"is not the expected 28–43.25°N ({len(TLATS)}), 0–39.25°E ({len(TLONS)})")
     missing_vars = [v for v in VARS if v not in ds]
     if missing_vars:
         problem(f"{year}: variables missing: {missing_vars}")
@@ -174,11 +173,10 @@ if args.merged:
                 problem("no aerosol variables in the merged file — run python build_jones_netcdf.py "
                         "--years $(seq 2013 2024) --overwrite")
             la, lo = ('latitude', 'longitude') if 'latitude' in mg.coords else ('lat', 'lon')
-            lat_lo, lat_hi, lon_lo, lon_hi = MODEL_BOX
-            box = mg.sel({la: mg[la][(mg[la] >= lat_lo) & (mg[la] <= lat_hi)],
-                          lo: mg[lo][(mg[lo] >= lon_lo) & (mg[lo] <= lon_hi)]})
+            box = mg                                        # the aerosols should cover the whole merged file
             yrs = pd.DatetimeIndex(mg.time.values).year
-            print(f"  NaN inside the U-Net's grid ({lat_lo}–{lat_hi}°N, {lon_lo}–{lon_hi}°E), per year:")
+            print(f"  NaN in the whole merged file ({float(mg[la].min())}–{float(mg[la].max())}°N, "
+                  f"{float(mg[lo].min())}–{float(mg[lo].max())}°E), per year:")
             print(f"  {'year':<6}" + ''.join(f"{v:>14}" for v in have))
             for y in sorted(set(yrs)):
                 sel = box.isel(time=np.where(yrs == y)[0])
@@ -186,7 +184,7 @@ if args.merged:
                 print(f"  {y:<6}" + ''.join(f"{c:>14,}" for c in cnt), flush=True)
                 for v, c in zip(have, cnt):
                     if c:
-                        problem(f"merged file, {y}: {v} has {c:,} NaN inside the U-Net's grid")
+                        problem(f"merged file, {y}: {v} has {c:,} NaN")
 
 print('\n' + '═' * 70)
 if problems:
