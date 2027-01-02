@@ -139,6 +139,8 @@ _ap.add_argument('--show-test', action='store_true', help='also print the test-y
 _ap.add_argument('--ildn-split', type=int, nargs=2, metavar=('VAL', 'TEST'),
                  help='with --target ildn: one validation year and one test year, e.g. --ildn-split 2019 2023 '
                       '(training: every other year with ILDN data); default ILDN_VAL_YEARS / ILDN_TEST_YEARS')
+_ap.add_argument('--config', metavar='FILE',
+                 help='a JSON file {setting name: value} (from the Thesis GUI); its values replace those in this file')
 _args, _ = _ap.parse_known_args()
 if _args.lags:
     N_LAGS = _args.lags
@@ -168,6 +170,21 @@ SHOW_TEST = bool(_args.show_test)
 if _args.months:
     ACTIVE_MONTHS = sorted(set(_args.months))
 
+# --config FILE (a run from the Thesis GUI): each setting in the file replaces the value written in this script.
+# The settings are applied right after the place where this script defines them (_from_config below).
+_CONFIG = json.load(open(_args.config)) if _args.config else {}
+
+
+def _from_config(*names):
+    for n in names:
+        if n in _CONFIG:
+            globals()[n] = _CONFIG[n]
+
+
+_from_config('LOSS', 'MSE_UNNORM', 'CALIBRATE', 'SEED', 'NORM', 'ACTIVE_MONTHS', 'TEST_MONTHS')
+if _CONFIG:
+    RETRAIN = True                  # a GUI run always trains its own model (its files end in _gui_<run name>)
+
 # season in the file names: 'OND' (Oct–Dec, the original runs), 'ALL' (whole year), else e.g. 'M060708'
 SEASON     = ('OND' if ACTIVE_MONTHS == [10, 11, 12] else 'ALL' if ACTIVE_MONTHS == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
               else 'M' + ''.join([f'{m:02d}' for m in ACTIVE_MONTHS]))
@@ -175,6 +192,7 @@ SEASON_TAG = '' if SEASON == 'OND' else f'_{SEASON}'          # in checkpoint na
 CACHE_SEASON = 'ALL' if TEST_MONTHS == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] else SEASON   # training + test months
 INPUT_TAG  = {'ours': '', 'burq': '_inburq', 'ours+burq': '_inoursburq',
               'ours+burq+ir': '_inoursburqir', 'ours+burq+ir+aer': '_inoursburqiraer'}[INPUTS]                            # '' keeps the old file names
+_from_config('INPUT_TAG')
 PREP_PATH  = f'{DATA_DIR}/jones_israel_{AGG_HOURS}h_{CACHE_SEASON}{INPUT_TAG}.nc'  # cached aggregated file (one per window length and input set)
 
 # '' for the main run; e.g. '_lags3', '_lags3ctrl', '_train4y', '_seed14', '_lags3_seed14', '_inburq',
@@ -186,6 +204,8 @@ _OTHER_TAG = (('_hourly' if HOURLY else '') + (f'_lags{N_LAGS}' if N_LAGS > 1 el
               + (f'_lead{LEAD}' if LEAD else '')
               + (f'_train{N_TRAIN_YEARS}y' if N_TRAIN_YEARS else '') + (f'_seed{SEED}' if SEED != 13 else '')
               + (f'_norm{NORM}' if NORM != 'all' else ''))
+if _CONFIG:
+    _OTHER_TAG += f"_gui_{_CONFIG['RUN']}"
 RUN_TAG    = INPUT_TAG + TARGET_TAG + _OTHER_TAG
 RUN_NAME   = f'{AGG_HOURS}h_{LOSS}' + ('_jonesnorm' if LOSS == 'mse' and MSE_UNNORM == 'jones' else '') + RUN_TAG
 CKPT_PATH  = f'{DATA_DIR}/unet_{AGG_HOURS}h_{LOSS}{SEASON_TAG}{RUN_TAG}_best.pt'   # same model for both MSE un-normalisations
@@ -228,6 +248,7 @@ FT_LR          = 1e-4                          # learning rate for --finetune (1
 FT_LAST_LR     = 1e-3                          # learning rate for --finetune-last: only a few numbers move, and the
                                                # frozen layers can't be damaged, so the usual rate
 UNET_BLOCKS    = ['encoder0', 'encoder1', 'center', 'decoder1', 'decoder0', 'outputs']   # input → output
+_from_config('EXCLUDE_YEARS', 'VAL_YEARS', 'TEST_YEARS', 'EXTRA_PRED_YEARS')
 WWLLN_NOT_TRAIN = VAL_YEARS + TEST_YEARS + EXCLUDE_YEARS   # years the WWLLN models do not train on
 if TARGET == 'ildn':
     if _args.ildn_split:
@@ -245,6 +266,7 @@ feature_name = (OUR_INPUTS if INPUTS == 'ours' else BURQ_INPUTS if INPUTS == 'bu
                 else OUR_INPUTS + ['cp', 'mu_li', 'mu_mixr', 'rh_500_850'] + IR_INPUTS if INPUTS == 'ours+burq+ir'
                 else OUR_INPUTS + ['cp', 'mu_li', 'mu_mixr', 'rh_500_850'] + IR_INPUTS + AER_INPUTS)
 output_name  = ['ltg']
+_from_config('feature_name')
 
 # skewed inputs (mostly near 0, a few very large values) get log(1 + x); only those among the inputs are used
 LOG_FEATURES = ['cape', 'precipitation', 'total_column_cloud_ice_water',
@@ -258,6 +280,7 @@ EPOCHS     = 100
 PATIENCE   = 10
 LR         = 1e-3
 GRAD_CLIP  = 1.0                       # protects against the occasional huge storm count
+_from_config('BATCH_SIZE', 'EPOCHS', 'PATIENCE', 'LR', 'GRAD_CLIP')
 
 FSS_THRESHOLD = 1.0                    # strokes per window
 FSS_WINDOW    = 3
@@ -932,6 +955,7 @@ def save_predictions(path, pred, pred_raw, obs, extra_attrs=None):
         'training': json.dumps(run_meta.get('training')), 'run_tag': RUN_TAG, 'seed': SEED,
         'n_lags': N_LAGS, 'lag_control': int(LAG_CONTROL), 'lead': LEAD, 'target': TARGET,
         'hourly_inputs': int(HOURLY),
+        **({'gui_config': json.dumps(_CONFIG)} if _CONFIG else {}),
         **({'ildn_box': json.dumps(list(ILDN_BOX)), 'init': run_meta.get('init')} if MASKED else {}),
         **(extra_attrs or {})})
     ds_out.to_netcdf(path)
